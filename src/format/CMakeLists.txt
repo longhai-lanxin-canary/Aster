@@ -1,5 +1,6 @@
 add_library(aster_format STATIC
     src/codec.cpp
+    src/opc_package.cpp
     src/preserve_bag.cpp)
 
 target_include_directories(aster_format

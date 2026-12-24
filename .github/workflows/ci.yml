@@ -13,17 +13,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        os: [ubuntu-24.04, windows-2022]
     steps:
       - uses: actions/checkout@v4
 
       - name: 安装构建依赖 (Ubuntu)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build
-
-      - name: 安装构建依赖 (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ninja
 
       - name: 配置
         run: >
@@ -44,6 +40,10 @@ jobs:
           ./build/tools/asterc/asterc --version
           ./build/tools/asterc/asterc offline-check
           ./build/tools/asterc/asterc info
+
+      - name: 往返验证框架自检（合成样例）
+        if: runner.os == 'Linux'
+        run: python3 tools/compatcheck/opc_roundtrip.py --self-test
 
   desktop-ui:
     name: Qt6 桌面外壳 (ubuntu-24.04)

@@ -1,6 +1,7 @@
 #include "test_framework.hpp"
 
 #include <aster/format/codec.hpp>
+#include <aster/format/opc_package.hpp>
 #include <aster/format/preserve_bag.hpp>
 
 namespace {
@@ -53,4 +54,26 @@ void test_format() {
     ASTER_CHECK(CodecRegistry::instance().find_by_extension(".FKE") == &codec);
     ASTER_CHECK(CodecRegistry::instance().detect(as_bytes("FAKE1234")) == &codec);
     ASTER_CHECK(CodecRegistry::instance().detect(as_bytes("XXXX")) == nullptr);
+
+    // OPC 部件与 Preserve Bag 联动校验
+    OpcPackage pkg;
+    const std::string doc_xml = "<?xml version=\"1.0\"?><w:document>" + raw + "</w:document>";
+    const auto dview = as_bytes(doc_xml);
+    ASTER_CHECK(pkg.add_part({"word/document.xml",
+                              ByteBuffer{dview.begin(), dview.end()}, 8}).has_value());
+    ASTER_CHECK(!pkg.add_part({"word/document.xml", {}, 8}).has_value());
+    ASTER_CHECK(pkg.part_count() == 1);
+    ASTER_CHECK(pkg.total_bytes() == doc_xml.size());
+    ASTER_CHECK(pkg.contains("word/document.xml"));
+    PreserveBag anchored_bag;
+    (void)anchored_bag.add({"word/document.xml#fragment-1", "docx:word/document.xml",
+                            ByteBuffer{view.begin(), view.end()}, 0});
+    ASTER_CHECK(pkg.verify_preserved(anchored_bag));  // raw_bytes 原样存在于 document.xml
+
+    PreserveBag bad_bag;
+    const std::string foreign = "not-in-package";
+    const auto fview = as_bytes(foreign);
+    (void)bad_bag.add({"word/document.xml#fragment-2", "docx",
+                       ByteBuffer{fview.begin(), fview.end()}, 0});
+    ASTER_CHECK(!pkg.verify_preserved(bad_bag));
 }

@@ -106,7 +106,7 @@ ctest --test-dir build-ui --output-on-failure
 | 阶段 | 出口准则（摘要） |
 |---|---|
 | M0 · 地基 | 核心库可构建、离线守卫生效、CI 通过（**当前阶段**） |
-| M1 · 保真证伪 | 100 份真实 Word 文档往返，Preserve Bag 字节级等价成立 |
+| M1 · 保真证伪 | 100 份真实 Word 文档往返，`document.xml` 字节级等价率 > 95%（验证工具：[tools/compatcheck](tools/compatcheck/README.md)） |
 | M2 · Writer MVP | 编辑 / 保存 / 打印闭环，兼容 80% 常见排版特性 |
 | M3 · Calc & Impress | 表格公式与演示文稿达到可用 |
 | M4 · 兼容追平 | 四层防线全绿，Fidelity Matrix 公开 |

@@ -1,0 +1,63 @@
+#include <aster/format/opc_package.hpp>
+
+#include <algorithm>
+
+namespace aster::format {
+
+base::Result<void> OpcPackage::add_part(OpcPart part) {
+    if (part.name.empty()) {
+        return base::Error::make(base::ErrorCode::InvalidArgument, "opc part name is empty");
+    }
+    if (parts_.contains(part.name)) {
+        return base::Error::make(base::ErrorCode::AlreadyExists,
+                                 "opc part already exists: " + part.name);
+    }
+    parts_.emplace(part.name, std::move(part));
+    return {};
+}
+
+const OpcPart* OpcPackage::part(std::string_view name) const noexcept {
+    const auto it = parts_.find(name);
+    return it == parts_.end() ? nullptr : &it->second;
+}
+
+bool OpcPackage::contains(std::string_view name) const noexcept {
+    return parts_.find(name) != parts_.end();
+}
+
+std::size_t OpcPackage::total_bytes() const noexcept {
+    std::size_t total = 0;
+    for (const auto& [name, part] : parts_) {
+        total += part.bytes.size();
+    }
+    return total;
+}
+
+bool OpcPackage::verify_preserved(const PreserveBag& bag) const noexcept {
+    for (const auto& [key, entry] : bag) {
+        const auto hash_pos = key.find('#');
+        if (hash_pos == std::string::npos) {
+            return false;
+        }
+        const auto* p = part(std::string_view{key}.substr(0, hash_pos));
+        if (p == nullptr) {
+            return false;
+        }
+        const auto needle = entry.raw_bytes;
+        const auto& haystack = p->bytes;
+        if (needle.empty()) {
+            continue;
+        }
+        if (needle.size() > haystack.size()) {
+            return false;
+        }
+        const auto it = std::search(haystack.begin(), haystack.end(),
+                                    needle.begin(), needle.end());
+        if (it == haystack.end()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace aster::format

@@ -1,0 +1,35 @@
+name: CI (macOS)
+
+# macOS 公共 runner 排队时间显著长于 Linux/Windows，
+# 拆分为独立工作流，避免队列延迟阻塞主 CI 门禁。
+# 该工作流失败同样会在 Actions 面板显式可见，不会被掩盖。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  core-macos:
+    name: 核心库与单元测试 (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装构建依赖
+        run: brew install ninja
+      - name: 配置
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DASTER_BUILD_UI=OFF
+          -DASTER_BUILD_TESTS=ON
+          -DASTER_BUILD_TOOLS=ON
+      - name: 编译
+        run: cmake --build build --parallel
+      - name: 单元测试
+        run: ctest --test-dir build --output-on-failure
+      - name: 无头 CLI 自检
+        run: |
+          ./build/tools/asterc/asterc --version
+          ./build/tools/asterc/asterc offline-check
+          ./build/tools/asterc/asterc info
