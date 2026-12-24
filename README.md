@@ -4,11 +4,11 @@
 
 Aster 以 C++20 自研文档内核为基础，Qt 6.12 LTS 为桌面外壳，Windows / macOS / Linux 三平台共用同一套排版与文档模型。目标是让「同一份文档在任何电脑上都是同一页数、同一像素」，并且断网、内网、涉密环境下可完整使用。
 
-> **当前状态：Phase 1 前置实验 · UDM v1 docx 导入器骨架**
+> **当前状态：Phase 1 前置实验 · UDM v1 docx 导入/编辑骨架**
 > 仓库已建立六层架构的 C++20 模块骨架、OPC/ZIP 真实容器读写（vendored miniz 2.2.0）、
-> 基于**字节跨度锚定（span anchoring）**的 docx 保守导入器与 clean 导出器、
-> 单元测试、无头 CLI 与离线审计 CI。
-> 排版分页、OOXML 全量编解码、脏文档局部重序列化与 Qt 界面尚处于接口/最小实现阶段，**不可用于日常文档编辑**。
+> 基于**字节跨度锚定（span anchoring）**的 docx 保守导入器与**局部重序列化编辑器**：
+> 编辑文本时只替换目标 `<w:t>` 内的字节，其余所有 span 与 OPC 部件逐字节写回。
+> 排版分页、OOXML 全量编解码（表格/页眉页脚/修订等建模）与 Qt 界面尚处于接口/最小实现阶段，**不可用于日常文档编辑**。
 > 路线采用「出口准则制」，不绑定日历工期；详见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 三项不可动摇的原则
@@ -64,6 +64,7 @@ ctest --test-dir build --output-on-failure
 ./build/tools/asterc/asterc opc-roundtrip sample.docx sample.roundtrip.docx
 ./build/tools/asterc/asterc docx-import sample.docx
 ./build/tools/asterc/asterc docx-roundtrip sample.docx sample.roundtrip.docx
+./build/tools/asterc/asterc docx-set-text sample.docx 0 "新文本" sample.edited.docx
 ```
 
 | 命令 | 作用 |
@@ -72,8 +73,11 @@ ctest --test-dir build --output-on-failure
 | `opc-roundtrip` | 解包 → 重打包 → 再解包，逐部件字节级校验（容器层） |
 | `docx-import` | 解析 `w:body` 顶层元素，保守建模进 UDM，其余原样入 Preserve Bag，报告三态统计与字节覆盖率 |
 | `docx-roundtrip` | 导入 → clean 导出 → 逐部件校验，验证 `document.xml` 字节级等价 |
+| `docx-set-text` | 修改第 N 个 Modelled 段落文本，仅对脏 span 做 `<w:t>` 局部重序列化并写出 |
 
-`docx-import` 按白名单只把纯段落 / 运行 / 基础字符与段落样式建模为 `Modelled`，表格、字段、内容控件、绘图、节属性等一律降级为只读 `Preserved` 并保留原始字节；`Dropped` 恒为 0。所有原始字节均登记到 Preserve Bag 的连续跨度锚点，覆盖率 100%。批量真实语料验证见 [tools/compatcheck](tools/compatcheck/README.md)。
+`docx-import` 按白名单只把纯段落 / 运行 / 基础字符与段落样式建模为 `Modelled`，表格、字段、内容控件、绘图、节属性等一律降级为只读 `Preserved` 并保留原始字节；`Dropped` 恒为 0。所有原始字节均登记到 Preserve Bag 的连续跨度锚点，覆盖率 100%。
+
+编辑时仅目标 span 被标记为脏，且脏 span 内部仅替换 `<w:t>` 文本区间（自动做 XML 实体编码），`w:rPr`、`w:pPr`、属性、空白、注释、命名空间与其余 OPC 部件逐字节保留；超出局部补丁能力的结构性变更返回 `UnsupportedFormat` 并回滚，绝不静默输出损坏文档。批量真实语料验证见 [tools/compatcheck](tools/compatcheck/README.md)。
 
 ### 构建含 Qt 桌面的完整工程
 

@@ -48,6 +48,8 @@ jobs:
           python3 tools/compatcheck/make_synthetic_sample.py /tmp/aster-e2e.docx
           ./build/tools/asterc/asterc docx-import /tmp/aster-e2e.docx
           ./build/tools/asterc/asterc docx-roundtrip /tmp/aster-e2e.docx /tmp/aster-e2e.rt.docx
+          ./build/tools/asterc/asterc docx-set-text /tmp/aster-e2e.docx 0 "Aster & <Office> 局部编辑" /tmp/aster-e2e.edited.docx
+          ./build/tools/asterc/asterc docx-import /tmp/aster-e2e.edited.docx
 
   desktop-ui:
     name: Qt6 桌面外壳 (ubuntu-24.04)

@@ -4,6 +4,7 @@
 #include <aster/font/font_stack.hpp>
 #include <aster/formula/engine.hpp>
 #include <aster/format/codec.hpp>
+#include <aster/format/docx_editor.hpp>
 #include <aster/format/docx_exporter.hpp>
 #include <aster/format/docx_importer.hpp>
 #include <aster/format/opc_package.hpp>
@@ -15,9 +16,11 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -38,7 +41,9 @@ void print_help() {
         "                                     解包→重打包并逐部件字节级校验\n"
         "  asterc docx-import <file.docx>     导入 UDM + Preserve Bag 并报告三态统计\n"
         "  asterc docx-roundtrip <file.docx> [out.docx]\n"
-        "                                     导入→clean 导出→逐部件字节级校验\n",
+        "                                     导入→clean 导出→逐部件字节级校验\n"
+        "  asterc docx-set-text <file.docx> <para-index> <new-text> <out.docx>\n"
+        "                                     修改第 N 个 Modelled 段落文本并局部重序列化\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -244,6 +249,74 @@ int docx_roundtrip(std::string_view path, std::string_view output) {
     return ok ? 0 : 1;
 }
 
+int docx_set_text(std::string_view path, std::size_t para_index,
+                  std::string_view new_text, std::string_view output) {
+    aster::platform::install_offline_guard();
+    aster::base::ByteBuffer bytes;
+    if (!read_file(path, bytes)) {
+        std::fprintf(stderr, "无法读取文件: %.*s\n", static_cast<int>(path.size()), path.data());
+        return 1;
+    }
+    auto imported = aster::format::import_docx(
+        aster::base::ByteView{bytes.data(), bytes.size()});
+    if (!imported) {
+        std::fprintf(stderr, "docx 导入失败: %s\n", imported.error().message.c_str());
+        return 1;
+    }
+    aster::format::DocxEditor editor{std::move(imported.value())};
+    const auto para = editor.modelled_paragraph(para_index);
+    if (!para) {
+        std::fprintf(stderr, "找不到第 %zu 个 Modelled 段落: %s\n",
+                     para_index, para.error().message.c_str());
+        return 1;
+    }
+    const auto set = editor.set_paragraph_text(para.value(), new_text);
+    if (!set) {
+        std::fprintf(stderr, "局部编辑失败: %s\n", set.error().message.c_str());
+        return 1;
+    }
+    const auto saved = editor.save();
+    if (!saved) {
+        std::fprintf(stderr, "保存失败: %s\n", saved.error().message.c_str());
+        return 1;
+    }
+    if (!write_file(output,
+            aster::base::ByteView{saved.value().data(), saved.value().size()})) {
+        std::fprintf(stderr, "无法写出文件: %.*s\n", static_cast<int>(output.size()), output.data());
+        return 1;
+    }
+    const auto out_pkg = aster::format::default_opc_container().unpack(
+        aster::base::ByteView{saved.value().data(), saved.value().size()});
+    if (!out_pkg) {
+        std::fprintf(stderr, "导出后解包失败: %s\n", out_pkg.error().message.c_str());
+        return 1;
+    }
+    const auto& in_pkg = editor.result().package;
+    std::size_t unchanged = 0;
+    for (const auto* a : in_pkg.ordered_parts()) {
+        if (a->name == "word/document.xml") continue;
+        const auto* b = out_pkg.value().part(a->name);
+        if (b != nullptr && a->bytes == b->bytes) {
+            ++unchanged;
+        }
+    }
+    const auto* doc_before = in_pkg.part("word/document.xml");
+    const auto* doc_after = out_pkg.value().part("word/document.xml");
+    std::printf("docx-set-text: %.*s -> %.*s\n",
+                static_cast<int>(path.size()), path.data(),
+                static_cast<int>(output.size()), output.data());
+    std::printf("  paragraph index  : %zu (node_id=%llu)\n",
+                para_index, static_cast<unsigned long long>(para.value().value));
+    std::printf("  dirty spans      : %zu / %zu\n",
+                editor.dirty_span_count(), editor.result().spans.size());
+    std::printf("  document.xml     : %zu -> %zu bytes\n",
+                doc_before ? doc_before->bytes.size() : 0,
+                doc_after ? doc_after->bytes.size() : 0);
+    std::printf("  其他 OPC 部件     : %zu/%zu 字节级等价\n",
+                unchanged, in_pkg.part_count() - (doc_before ? 1U : 0U));
+    return unchanged == in_pkg.part_count() - (doc_before ? 1U : 0U) ? 0 : 1;
+}
+
 int offline_check() {
     const auto status = aster::platform::install_offline_guard();
     const bool ok = status == aster::platform::OfflineGuardStatus::Installed ||
@@ -331,6 +404,19 @@ int main(int argc, char* argv[]) {
     if (cmd == "docx-roundtrip") {
         return argc >= 3 ? docx_roundtrip(argv[2], argc >= 4 ? argv[3] : "")
                          : (print_help(), 2);
+    }
+    if (cmd == "docx-set-text") {
+        if (argc < 6) {
+            print_help();
+            return 2;
+        }
+        char* end = nullptr;
+        const auto index = std::strtoul(argv[3], &end, 10);
+        if (end == argv[3] || *end != '\0') {
+            std::fprintf(stderr, "invalid paragraph index: %s\n", argv[3]);
+            return 2;
+        }
+        return docx_set_text(argv[2], static_cast<std::size_t>(index), argv[4], argv[5]);
     }
     std::fprintf(stderr, "unknown command: %.*s (use --help)\n",
                  static_cast<int>(cmd.size()), cmd.data());

@@ -50,6 +50,13 @@ python3 tools/compatcheck/opc_roundtrip.py \
 
 `docx-import` 输出 `Modelled` / `Preserved` / `Dropped` 节点数、span 字节覆盖率与 Preserve Bag 完整性；若 `Dropped > 0` 或覆盖率不足 100%，命令返回非零。
 
+编辑回归可在单份文档上验证增量写回只改动目标 `<w:t>`：
+
+```bash
+./build/tools/asterc/asterc docx-set-text <file.docx> 0 "回归测试文本" /tmp/edited.docx
+./build/tools/asterc/asterc docx-import /tmp/edited.docx
+```
+
 ## 许可证
 
 语料元数据与索引以 MIT 发布；原始文档遵循各自来源许可，不随仓库分发。

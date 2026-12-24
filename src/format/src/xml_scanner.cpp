@@ -291,6 +291,20 @@ std::string decode_xml_text(std::string_view raw) {
     return out;
 }
 
+std::string encode_xml_text(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (char c : raw) {
+        switch (c) {
+            case '&': out.append("&amp;"); break;
+            case '<': out.append("&lt;"); break;
+            case '>': out.append("&gt;"); break;
+            default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
 std::vector<XmlElementSpan> xml_direct_children(const XmlScanResult& scan,
                                                 const XmlElementSpan& parent) {
     std::vector<XmlElementSpan> out;

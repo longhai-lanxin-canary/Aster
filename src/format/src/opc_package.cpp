@@ -34,6 +34,11 @@ const OpcPart* OpcPackage::part(std::string_view name) const noexcept {
     return it == parts_.end() ? nullptr : &it->second;
 }
 
+OpcPart* OpcPackage::part(std::string_view name) noexcept {
+    const auto it = parts_.find(name);
+    return it == parts_.end() ? nullptr : &it->second;
+}
+
 bool OpcPackage::contains(std::string_view name) const noexcept {
     return parts_.find(name) != parts_.end();
 }

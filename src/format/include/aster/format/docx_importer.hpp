@@ -9,6 +9,7 @@
 #include <aster/model/document.hpp>
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,7 @@ struct DocumentSpan {
     std::string key;                     ///< "word/document.xml#span-0000"
     base::NodeId node_id{0};             ///< 对应 UDM 节点（仅 BodyElement 有效）
     model::NodeState state{model::NodeState::Preserved};
+    std::optional<base::ByteBuffer> patched_bytes;  ///< 脏 span 的局部重序列化结果
 };
 
 /// 导入统计：用于保真度门禁与 Fidelity Matrix 填报
@@ -56,10 +58,10 @@ struct DocxImportResult {
     std::vector<DocumentSpan> spans;          ///< 连续、无重叠、覆盖 100% 原文
     ImportStats stats;
 
-    /// 当前版本尚无编辑路径，导入后恒为 clean
-    bool is_clean() const noexcept { return true; }
+    /// 是否所有 span 均未发生局部重序列化
+    bool is_clean() const noexcept;
 
-    /// 按 span 顺序重建 document.xml（clean 路径逐字节还原原文）
+    /// 按 span 顺序重建 document.xml：clean span 取原始字节，脏 span 取 patched_bytes
     base::Result<base::ByteBuffer> rebuild_document_xml() const;
 };
 

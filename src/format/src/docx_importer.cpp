@@ -290,11 +290,16 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes) {
 
 } // namespace
 
-base::Result<ByteBuffer> DocxImportResult::rebuild_document_xml() const {
-    if (!is_clean()) {
-        return Error::make(ErrorCode::UnsupportedFormat,
-                           "dirty document rebuild is not implemented in v1");
+bool DocxImportResult::is_clean() const noexcept {
+    for (const auto& span : spans) {
+        if (span.patched_bytes.has_value()) {
+            return false;
+        }
     }
+    return true;
+}
+
+base::Result<ByteBuffer> DocxImportResult::rebuild_document_xml() const {
     ByteBuffer out;
     out.reserve(original_document_xml.size());
     std::size_t expected = 0;
@@ -303,8 +308,12 @@ base::Result<ByteBuffer> DocxImportResult::rebuild_document_xml() const {
             span.end < span.begin) {
             return Error::make(ErrorCode::CorruptData, "non-contiguous document spans");
         }
-        const auto* raw = original_document_xml.data() + span.begin;
-        out.insert(out.end(), raw, raw + (span.end - span.begin));
+        if (span.patched_bytes.has_value()) {
+            out.insert(out.end(), span.patched_bytes->begin(), span.patched_bytes->end());
+        } else {
+            const auto* raw = original_document_xml.data() + span.begin;
+            out.insert(out.end(), raw, raw + (span.end - span.begin));
+        }
         expected = span.end;
     }
     if (expected != original_document_xml.size()) {

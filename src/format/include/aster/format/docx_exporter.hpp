@@ -14,4 +14,8 @@ namespace aster::format {
 /// 绝不静默输出可能损坏的文档。
 ASTER_API base::Result<base::ByteBuffer> export_docx_clean(const DocxImportResult& imported);
 
+/// 通用导出：clean span 原样写回，脏 span 使用 patched_bytes 局部重序列化结果；
+/// 导出前会重新校验 Preserve Bag 中每个 span 锚点均原样存在于新 OPC 部件中。
+ASTER_API base::Result<base::ByteBuffer> export_docx(const DocxImportResult& imported);
+
 } // namespace aster::format

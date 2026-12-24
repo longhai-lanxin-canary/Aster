@@ -1,5 +1,6 @@
 add_library(aster_format STATIC
     src/codec.cpp
+    src/docx_editor.cpp
     src/docx_exporter.cpp
     src/docx_importer.cpp
     src/opc_container.cpp

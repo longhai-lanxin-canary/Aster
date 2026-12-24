@@ -32,6 +32,7 @@ class ASTER_API OpcPackage {
 public:
     base::Result<void> add_part(OpcPart part);
     const OpcPart* part(std::string_view name) const noexcept;
+    OpcPart* part(std::string_view name) noexcept;
     bool contains(std::string_view name) const noexcept;
     std::size_t part_count() const noexcept { return parts_.size(); }
     std::size_t total_bytes() const noexcept;
