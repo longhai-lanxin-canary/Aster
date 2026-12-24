@@ -38,6 +38,9 @@ struct DocumentSpan {
 struct ImportStats {
     std::size_t modelled_paragraphs{0};
     std::size_t modelled_runs{0};
+    std::size_t modelled_tables{0};
+    std::size_t modelled_rows{0};
+    std::size_t modelled_cells{0};
     std::size_t preserved_elements{0};
     std::size_t dropped{0};              ///< 必须为 0：禁止静默丢弃
     std::size_t span_count{0};

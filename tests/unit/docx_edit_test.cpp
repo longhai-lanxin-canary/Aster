@@ -184,7 +184,7 @@ void test_preserved_edit_rejected() {
             preserved_runs.push_back(run.value());
         }
     }
-    ASTER_CHECK(preserved_runs.size() == 3);
+    ASTER_CHECK(preserved_runs.size() == 2);  // 字段段落、w:sectPr；w:tbl 已建模
 
     DocxEditor editor{std::move(imported.value())};
     for (const auto rid : preserved_runs) {

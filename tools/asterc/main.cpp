@@ -43,7 +43,8 @@ void print_help() {
         "  asterc docx-roundtrip <file.docx> [out.docx]\n"
         "                                     导入→clean 导出→逐部件字节级校验\n"
         "  asterc docx-set-text <file.docx> <para-index> <new-text> <out.docx>\n"
-        "                                     修改第 N 个 Modelled 段落文本并局部重序列化\n",
+        "                                     按文档顺序修改第 N 个 Modelled 段落文本\n"
+        "                                     （含表格单元格内段落）并局部重序列化\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -172,8 +173,9 @@ int docx_import(std::string_view path) {
     std::printf("docx-import: %.*s\n", static_cast<int>(path.size()), path.data());
     std::printf("  UDM nodes      : modelled=%zu preserved=%zu dropped=%zu\n",
                 counts.modelled, counts.preserved, counts.dropped);
-    std::printf("  Modelled       : paragraphs=%zu runs=%zu\n",
-                r.stats.modelled_paragraphs, r.stats.modelled_runs);
+    std::printf("  Modelled       : paragraphs=%zu runs=%zu tables=%zu rows=%zu cells=%zu\n",
+                r.stats.modelled_paragraphs, r.stats.modelled_runs,
+                r.stats.modelled_tables, r.stats.modelled_rows, r.stats.modelled_cells);
     std::printf("  Preserved      : elements=%zu\n", r.stats.preserved_elements);
     std::printf("  Spans          : %zu (coverage %zu/%zu bytes, %s)\n",
                 r.stats.span_count, r.stats.covered_bytes,
@@ -240,8 +242,9 @@ int docx_roundtrip(std::string_view path, std::string_view output) {
                     out_pkg.value().part_count() == in_pkg.part_count() && doc_eq &&
                     out_pkg.value().verify_preserved(imported.value().bag);
     const auto& s = imported.value().stats;
-    std::printf("docx-roundtrip: modelled=%zu preserved=%zu dropped=%zu\n",
-                s.modelled_paragraphs, s.preserved_elements, s.dropped);
+    std::printf("docx-roundtrip: paragraphs=%zu runs=%zu tables=%zu preserved=%zu dropped=%zu\n",
+                s.modelled_paragraphs, s.modelled_runs, s.modelled_tables,
+                s.preserved_elements, s.dropped);
     std::printf("  document.xml   : %s (%zu bytes)\n", doc_eq ? "字节级等价" : "差异",
                 doc_before ? doc_before->bytes.size() : 0);
     std::printf("  OPC 往返       : %zu/%zu 部件字节级等价, %s\n",

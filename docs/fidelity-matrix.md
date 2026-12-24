@@ -10,7 +10,7 @@
 | **Preserved** | 未建模，原样字节保留 | ❌（只读） | 字节级等价写回，由 Preserve Bag 承载 |
 | **Dropped** | 确认可安全丢弃 | — | 必须在此矩阵中显式登记；**禁止静默丢弃** |
 
-代码层约束：`NodeState::Preserved` 节点调用 `set_property()` 返回 `ErrorCode::PreservedOnly`（见 `src/model` 与 `tests/unit/model_test.cpp`）。`DocxEditor` 对脏 span 仅做 `<w:t>` 文本区间补丁，结构性变更返回 `UnsupportedFormat` 并回滚 UDM 属性（见 `tests/unit/docx_edit_test.cpp`）。
+代码层约束：`NodeState::Preserved` 节点调用 `set_property()` 返回 `ErrorCode::PreservedOnly`（见 `src/model` 与 `tests/unit/model_test.cpp`）。`DocxEditor` 对脏 span 仅做 `<w:t>` 文本区间补丁（段落与表格 span 统一处理），结构性变更返回 `UnsupportedFormat` 并回滚 UDM 属性（见 `tests/unit/docx_edit_test.cpp`、`tests/unit/docx_table_test.cpp`）。
 
 ## 兼容性四层防线
 
@@ -25,8 +25,9 @@
 
 | 格式 | 特性 | 状态 | 实现与备注 | 验证用例 |
 |---|---|---|---|---|
-| docx | 段落 / 运行 / `w:pStyle` / `w:jc` / 基础 `w:rPr` / `w:t` / `w:br` / `w:tab` | Modelled | `try_model_paragraph` 白名单全通过才建模，文本实体解码 | `tests/unit/docx_import_test.cpp` |
-| docx | 表格 / 字段 / 内容控件 / 绘图 / 批注 / 修订 / 节属性 | Preserved | 任一未知后代导致整段降级，原始字节入 Preserve Bag，只读 | `tests/unit/docx_import_test.cpp`、`make_synthetic_sample.py` |
+| docx | 段落 / 运行 / `w:pStyle` / `w:jc` / 基础 `w:rPr` / `w:t` / `w:br` / `w:tab` | Modelled | `validate_paragraph` 白名单全通过才由 `model_paragraph` 建模，文本实体解码 | `tests/unit/docx_import_test.cpp` |
+| docx | 表格 `w:tbl` → `w:tr` → `w:tc` → `w:p`；`w:tblPr` / `w:tblGrid` / `w:trPr` / `w:tcPr` / `w:gridSpan` / `w:vMerge` | Modelled | `validate_table` 递归校验后由 `model_table` 建成 UDM 树；表格属性写入 PropertyBag；表格内段落同样可局部编辑 | `tests/unit/docx_table_test.cpp`、`make_synthetic_sample.py` |
+| docx | 嵌套表格 / `w:tblPrEx` / 字段 / 内容控件 / 绘图 / 批注 / 修订 / 节属性 | Preserved | 任一未知后代导致**整个顶层元素**降级，原始字节入 Preserve Bag，只读 | `tests/unit/docx_import_test.cpp`、`tests/unit/docx_table_test.cpp`、`make_synthetic_sample.py` |
 | docx | XML 声明、命名空间、元素间空白与注释 | Preserved | 作为 Prolog / Gap / Epilog span 原样保留，保证 100% 字节覆盖 | `tests/unit/docx_import_test.cpp` |
 | docx | 自定义 XML / 未知扩展部件 | Preserved | 未触碰的 OPC 部件逐字节原样写回 | `tests/unit/format_test.cpp` |
 | docx | 打印机私有设置 | — | **当前不丢弃**；随所在部件原样保留，未来若需丢弃须显式登记 | — |

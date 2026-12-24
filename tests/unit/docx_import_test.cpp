@@ -87,9 +87,12 @@ void test_import_modelled_and_preserved() {
     if (!imported) return;
 
     const auto& r = imported.value();
-    ASTER_CHECK(r.stats.modelled_paragraphs == 1);
-    ASTER_CHECK(r.stats.modelled_runs == 2);
-    ASTER_CHECK(r.stats.preserved_elements == 3);  // w:tbl, 字段段落, w:sectPr
+    ASTER_CHECK(r.stats.modelled_paragraphs == 2);  // 1 个正文段落 + 1 个表格单元格段落
+    ASTER_CHECK(r.stats.modelled_runs == 3);
+    ASTER_CHECK(r.stats.modelled_tables == 1);
+    ASTER_CHECK(r.stats.modelled_rows == 1);
+    ASTER_CHECK(r.stats.modelled_cells == 1);
+    ASTER_CHECK(r.stats.preserved_elements == 2);  // 字段段落, w:sectPr
     ASTER_CHECK(r.stats.dropped == 0);
     ASTER_CHECK(r.stats.byte_coverage_complete());
     ASTER_CHECK(r.stats.covered_bytes == kSampleXml.size());
@@ -110,8 +113,13 @@ void test_import_modelled_and_preserved() {
     for (const auto& span : r.spans) {
         if (span.role != SpanRole::BodyElement || span.state != NodeState::Modelled) continue;
         const auto* node = r.document.node(span.node_id);
-        ASTER_CHECK(node != nullptr && node->kind() == NodeKind::Paragraph);
+        ASTER_CHECK(node != nullptr);
         if (node == nullptr) continue;
+        if (node->kind() == NodeKind::Table) {
+            ASTER_CHECK(node->children().size() == 1);
+            continue;
+        }
+        ASTER_CHECK(node->kind() == NodeKind::Paragraph);
         const auto* style = node->properties().get_as<std::string>("style:id");
         ASTER_CHECK(style != nullptr && *style == "Heading1");
         const auto* align = node->properties().get_as<std::string>("fo:text-align");
@@ -138,7 +146,7 @@ void test_import_modelled_and_preserved() {
             ++preserved_with_payload;
         }
     }
-    ASTER_CHECK(preserved_with_payload == 3);
+    ASTER_CHECK(preserved_with_payload == 2);
 }
 
 void test_docx_clean_roundtrip() {

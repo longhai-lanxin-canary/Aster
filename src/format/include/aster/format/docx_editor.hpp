@@ -29,7 +29,7 @@ public:
     bool is_clean() const noexcept { return result_.is_clean(); }
     std::size_t dirty_span_count() const noexcept;
 
-    /// 按 UDM 中 Modelled 段落的顺序获取第 index 个段落的节点 ID
+    /// 按文档顺序（深度优先前序）获取第 index 个 Modelled 段落，含表格单元格内段落
     base::Result<base::NodeId> modelled_paragraph(std::size_t index) const;
 
     /// 修改指定 Modelled Run 的文本，自动对其所属 span 做局部重序列化

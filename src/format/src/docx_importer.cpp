@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <string_view>
@@ -22,75 +23,105 @@ using model::NodeState;
 
 constexpr std::string_view kDocumentXml = "word/document.xml";
 
-template <typename Pred>
-bool all_children_allowed(const XmlScanResult& scan, const XmlElementSpan& parent, Pred pred) {
+template <std::size_t N>
+bool in_list(std::string_view name, const std::array<std::string_view, N>& list) {
+    return std::find(list.begin(), list.end(), name) != list.end();
+}
+
+template <std::size_t N>
+bool children_in_list(const XmlScanResult& scan, const XmlElementSpan& parent,
+                      const std::array<std::string_view, N>& list) {
     for (const auto& child : xml_direct_children(scan, parent)) {
-        if (!pred(child.name)) {
+        if (!in_list(child.name, list)) {
             return false;
         }
     }
     return true;
 }
 
-bool is_allowed_ppr_child(std::string_view name) {
-    constexpr std::array<std::string_view, 9> kAllowed = {
-        "w:pStyle", "w:jc", "w:spacing", "w:ind", "w:rPr",
-        "w:keepNext", "w:keepLines", "w:pageBreakBefore", "w:widowControl"};
-    return std::find(kAllowed.begin(), kAllowed.end(), name) != kAllowed.end();
-}
+// UDM v1 建模白名单。任何不在白名单内的后代都会导致整个 body 顶层元素降级为 Preserved。
+constexpr std::array<std::string_view, 2> kParaChildren = {"w:pPr", "w:r"};
+constexpr std::array<std::string_view, 4> kRunChildren = {"w:rPr", "w:t", "w:br", "w:tab"};
+constexpr std::array<std::string_view, 9> kPprChildren = {
+    "w:pStyle", "w:jc", "w:spacing", "w:ind", "w:rPr",
+    "w:keepNext", "w:keepLines", "w:pageBreakBefore", "w:widowControl"};
+constexpr std::array<std::string_view, 13> kRprChildren = {
+    "w:rFonts", "w:b", "w:bCs", "w:i", "w:iCs", "w:u", "w:sz", "w:szCs",
+    "w:color", "w:highlight", "w:strike", "w:vertAlign", "w:lang"};
 
-bool is_allowed_rpr_child(std::string_view name) {
-    constexpr std::array<std::string_view, 13> kAllowed = {
-        "w:rFonts", "w:b", "w:bCs", "w:i", "w:iCs", "w:u", "w:sz", "w:szCs",
-        "w:color", "w:highlight", "w:strike", "w:vertAlign", "w:lang"};
-    return std::find(kAllowed.begin(), kAllowed.end(), name) != kAllowed.end();
-}
+constexpr std::array<std::string_view, 3> kTblChildren = {"w:tblPr", "w:tblGrid", "w:tr"};
+constexpr std::array<std::string_view, 8> kTblPrChildren = {
+    "w:tblStyle", "w:tblW", "w:jc", "w:tblBorders", "w:tblLayout",
+    "w:tblCellMar", "w:tblLook", "w:tblInd"};
+constexpr std::array<std::string_view, 1> kGridChildren = {"w:gridCol"};
+constexpr std::array<std::string_view, 2> kRowChildren = {"w:trPr", "w:tc"};
+constexpr std::array<std::string_view, 5> kTrPrChildren = {
+    "w:trHeight", "w:tblHeader", "w:jc", "w:cantSplit", "w:gridBefore"};
+constexpr std::array<std::string_view, 2> kCellChildren = {"w:tcPr", "w:p"};
+constexpr std::array<std::string_view, 8> kTcPrChildren = {
+    "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge", "w:tcBorders",
+    "w:shd", "w:vAlign", "w:tcMar"};
 
-bool is_allowed_run_child(std::string_view name) {
-    return name == "w:rPr" || name == "w:t" || name == "w:br" || name == "w:tab";
-}
-
-bool is_allowed_para_child(std::string_view name) {
-    return name == "w:pPr" || name == "w:r";
-}
-
-/// 保守建模 w:p：仅当所有后代都在 v1 白名单内；任一未知元素整段降级为 Preserved
-std::optional<NodeId> try_model_paragraph(std::string_view sv,
-                                          const XmlScanResult& scan,
-                                          const XmlElementSpan& para,
-                                          Document& doc,
-                                          ImportStats& stats) {
-    const auto para_children = xml_direct_children(scan, para);
-    if (!all_children_allowed(scan, para, is_allowed_para_child)) {
-        return std::nullopt;
+/// 纯校验：不创建任何 UDM 节点，保证「先完整校验、再整体建模」，
+/// 避免白名单中途失败在文档中留下孤立节点。
+bool validate_paragraph(const XmlScanResult& scan, const XmlElementSpan& para) {
+    if (para.self_closing || !children_in_list(scan, para, kParaChildren)) {
+        return false;
     }
-
-    for (const auto& child : para_children) {
+    for (const auto& child : xml_direct_children(scan, para)) {
         if (child.name == "w:pPr") {
-            if (!all_children_allowed(scan, child, is_allowed_ppr_child)) {
-                return std::nullopt;
-            }
+            if (!children_in_list(scan, child, kPprChildren)) return false;
         } else if (child.name == "w:r") {
-            if (!all_children_allowed(scan, child, is_allowed_run_child)) {
-                return std::nullopt;
-            }
+            if (!children_in_list(scan, child, kRunChildren)) return false;
             for (const auto& rc : xml_direct_children(scan, child)) {
-                if (rc.name == "w:rPr" &&
-                    !all_children_allowed(scan, rc, is_allowed_rpr_child)) {
-                    return std::nullopt;
+                if (rc.name == "w:rPr" && !children_in_list(scan, rc, kRprChildren)) {
+                    return false;
                 }
             }
         }
     }
+    return true;
+}
 
-    // 全部通过白名单检查，开始建模
-    const auto para_id = doc.create_node(NodeKind::Paragraph);
-    if (!para_id) {
-        return std::nullopt;
+bool validate_table(const XmlScanResult& scan, const XmlElementSpan& tbl) {
+    if (tbl.self_closing || !children_in_list(scan, tbl, kTblChildren)) {
+        return false;
     }
+    for (const auto& child : xml_direct_children(scan, tbl)) {
+        if (child.name == "w:tblPr") {
+            if (!children_in_list(scan, child, kTblPrChildren)) return false;
+        } else if (child.name == "w:tblGrid") {
+            if (!children_in_list(scan, child, kGridChildren)) return false;
+        } else if (child.name == "w:tr") {
+            if (!children_in_list(scan, child, kRowChildren)) return false;
+            for (const auto& rc : xml_direct_children(scan, child)) {
+                if (rc.name == "w:trPr") {
+                    if (!children_in_list(scan, rc, kTrPrChildren)) return false;
+                } else if (rc.name == "w:tc") {
+                    if (!children_in_list(scan, rc, kCellChildren)) return false;
+                    for (const auto& cc : xml_direct_children(scan, rc)) {
+                        if (cc.name == "w:tcPr") {
+                            if (!children_in_list(scan, cc, kTcPrChildren)) return false;
+                        } else if (cc.name == "w:p") {
+                            if (!validate_paragraph(scan, cc)) return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/// 把已通过白名单校验的 w:p 建模为 Paragraph + Run，挂到 parent 下
+std::optional<NodeId> model_paragraph(std::string_view sv, const XmlScanResult& scan,
+                                      const XmlElementSpan& para, Document& doc,
+                                      NodeId parent, ImportStats& stats) {
+    const auto para_id = doc.create_node(NodeKind::Paragraph);
+    if (!para_id) return std::nullopt;
     auto* para_node = doc.node(para_id.value());
 
-    for (const auto& child : para_children) {
+    for (const auto& child : xml_direct_children(scan, para)) {
         if (child.name == "w:pPr") {
             for (const auto& ppr : xml_direct_children(scan, child)) {
                 if (ppr.name == "w:pStyle") {
@@ -105,13 +136,10 @@ std::optional<NodeId> try_model_paragraph(std::string_view sv,
             }
             continue;
         }
-        if (child.name != "w:r") {
-            continue;
-        }
+        if (child.name != "w:r") continue;
+
         const auto run_id = doc.create_node(NodeKind::Run);
-        if (!run_id) {
-            return std::nullopt;
-        }
+        if (!run_id) return std::nullopt;
         auto* run_node = doc.node(run_id.value());
 
         std::string text;
@@ -119,7 +147,6 @@ std::optional<NodeId> try_model_paragraph(std::string_view sv,
         bool has_tab = false;
         for (const auto& rc : xml_direct_children(scan, child)) {
             if (rc.name == "w:t" && !rc.self_closing) {
-                // w:t 内只允许文本，取开始标签之后到下一个 '<' 之间的原始字节
                 std::size_t text_end = sv.find('<', rc.open_tag_end);
                 if (text_end == std::string_view::npos || text_end > rc.end) {
                     text_end = rc.end;
@@ -149,31 +176,113 @@ std::optional<NodeId> try_model_paragraph(std::string_view sv,
                 }
             }
         }
-        if (!text.empty()) {
-            run_node->set_property("text", std::move(text));
-        }
-        if (has_break) {
-            run_node->set_property("has-break", true);
-        }
-        if (has_tab) {
-            run_node->set_property("has-tab", true);
-        }
+        if (!text.empty()) run_node->set_property("text", std::move(text));
+        if (has_break) run_node->set_property("has-break", true);
+        if (has_tab) run_node->set_property("has-tab", true);
         (void)doc.append(para_id.value(), run_id.value());
         ++stats.modelled_runs;
     }
 
-    (void)doc.append(doc.root(), para_id.value());
+    (void)doc.append(parent, para_id.value());
     ++stats.modelled_paragraphs;
     return para_id.value();
 }
 
+/// 把已通过白名单校验的 w:tbl 建模为 Table → TableRow → TableCell → Paragraph
+std::optional<NodeId> model_table(std::string_view sv, const XmlScanResult& scan,
+                                  const XmlElementSpan& tbl, Document& doc,
+                                  NodeId parent, ImportStats& stats) {
+    const auto table_id = doc.create_node(NodeKind::Table);
+    if (!table_id) return std::nullopt;
+    auto* table_node = doc.node(table_id.value());
+
+    for (const auto& child : xml_direct_children(scan, tbl)) {
+        if (child.name == "w:tblPr") {
+            for (const auto& p : xml_direct_children(scan, child)) {
+                if (p.name == "w:tblStyle") {
+                    if (auto v = xml_attribute(sv, p, "w:val")) {
+                        table_node->set_property("style:id", *v);
+                    }
+                } else if (p.name == "w:tblW") {
+                    if (auto t = xml_attribute(sv, p, "w:type")) {
+                        table_node->set_property("table:width-type", *t);
+                    }
+                } else if (p.name == "w:jc") {
+                    if (auto v = xml_attribute(sv, p, "w:val")) {
+                        table_node->set_property("fo:text-align", *v);
+                    }
+                }
+            }
+        } else if (child.name == "w:tblGrid") {
+            std::size_t columns = 0;
+            for (const auto& g : xml_direct_children(scan, child)) {
+                if (g.name == "w:gridCol") ++columns;
+            }
+            table_node->set_property("table:grid-columns",
+                                     static_cast<std::int64_t>(columns));
+        } else if (child.name == "w:tr") {
+            const auto row_id = doc.create_node(NodeKind::TableRow);
+            if (!row_id) return std::nullopt;
+            auto* row_node = doc.node(row_id.value());
+
+            for (const auto& rc : xml_direct_children(scan, child)) {
+                if (rc.name == "w:trPr") {
+                    for (const auto& p : xml_direct_children(scan, rc)) {
+                        if (p.name == "w:trHeight") {
+                            if (auto v = xml_attribute(sv, p, "w:val")) {
+                                row_node->set_property("fo:height", *v);
+                            }
+                        } else if (p.name == "w:tblHeader") {
+                            row_node->set_property("table:header-row", true);
+                        }
+                    }
+                    continue;
+                }
+                if (rc.name != "w:tc") continue;
+
+                const auto cell_id = doc.create_node(NodeKind::TableCell);
+                if (!cell_id) return std::nullopt;
+                auto* cell_node = doc.node(cell_id.value());
+                for (const auto& cc : xml_direct_children(scan, rc)) {
+                    if (cc.name == "w:tcPr") {
+                        for (const auto& p : xml_direct_children(scan, cc)) {
+                            if (p.name == "w:tcW") {
+                                if (auto v = xml_attribute(sv, p, "w:w")) {
+                                    cell_node->set_property("fo:width", *v);
+                                }
+                            } else if (p.name == "w:gridSpan") {
+                                if (auto v = xml_attribute(sv, p, "w:val")) {
+                                    cell_node->set_property("table:column-span", *v);
+                                }
+                            } else if (p.name == "w:vMerge") {
+                                cell_node->set_property(
+                                    "table:row-merge",
+                                    xml_attribute(sv, p, "w:val").value_or("continue"));
+                            }
+                        }
+                    } else if (cc.name == "w:p") {
+                        if (!model_paragraph(sv, scan, cc, doc, cell_id.value(), stats)) {
+                            return std::nullopt;
+                        }
+                    }
+                }
+                (void)doc.append(row_id.value(), cell_id.value());
+                ++stats.modelled_cells;
+            }
+            (void)doc.append(table_id.value(), row_id.value());
+            ++stats.modelled_rows;
+        }
+    }
+
+    (void)doc.append(parent, table_id.value());
+    ++stats.modelled_tables;
+    return table_id.value();
+}
+
 /// 把 [cursor, end) 区间登记为一个完整字节锚点
-base::Result<void> add_span(DocxImportResult& result,
-                            SpanRole role,
-                            std::size_t begin,
-                            std::size_t end,
-                            NodeId node_id,
-                            NodeState state) {
+base::Result<void> add_span(DocxImportResult& result, SpanRole role,
+                            std::size_t begin, std::size_t end,
+                            NodeId node_id, NodeState state) {
     if (end < begin) {
         return Error::make(ErrorCode::Internal, "invalid span bounds");
     }
@@ -193,9 +302,7 @@ base::Result<void> add_span(DocxImportResult& result,
     auto added = result.bag.add(PreserveEntry{
         span.key, "docx:" + std::string(kDocumentXml), bytes,
         PreserveBag::fnv1a64(ByteView{bytes.data(), bytes.size()})});
-    if (!added) {
-        return added.error();
-    }
+    if (!added) return added.error();
     result.spans.push_back(std::move(span));
     result.stats.covered_bytes += (end - begin);
     return {};
@@ -206,9 +313,7 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes) {
         return Error::make(ErrorCode::InvalidArgument, "null xml buffer");
     }
     const auto scan = scan_xml_elements(xml_bytes);
-    if (!scan) {
-        return scan.error();
-    }
+    if (!scan) return scan.error();
     const std::string_view sv = base::as_string(xml_bytes);
 
     const XmlElementSpan* body = nullptr;
@@ -243,16 +348,21 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes) {
 
         NodeId node_id{0};
         NodeState state = NodeState::Preserved;
-        if (auto modelled = try_model_paragraph(sv, scan.value(), child,
-                                                result.document, result.stats)) {
-            node_id = modelled.value();
+        std::optional<NodeId> modelled;
+        if (child.name == "w:p" && validate_paragraph(scan.value(), child)) {
+            modelled = model_paragraph(sv, scan.value(), child, result.document,
+                                       result.document.root(), result.stats);
+        } else if (child.name == "w:tbl" && validate_table(scan.value(), child)) {
+            modelled = model_table(sv, scan.value(), child, result.document,
+                                   result.document.root(), result.stats);
+        }
+        if (modelled) {
+            node_id = *modelled;
             state = NodeState::Modelled;
         } else {
             const auto preserved_id = result.document.create_node(
                 NodeKind::Unknown, NodeState::Preserved);
-            if (!preserved_id) {
-                return preserved_id.error();
-            }
+            if (!preserved_id) return preserved_id.error();
             const auto* raw = result.original_document_xml.data() + child.begin;
             const ByteBuffer bytes{raw, raw + (child.end - child.begin)};
             auto set = result.document.node(preserved_id.value())->set_preserved(bytes);
@@ -269,16 +379,13 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes) {
     }
 
     if (children.empty()) {
-        // 空正文：整份 document.xml 作为单一 Prolog 锚点原样保留
         auto r = add_span(result, SpanRole::Prolog, 0, xml_bytes.size,
                           NodeId{0}, NodeState::Preserved);
         if (!r) return r.error();
-    } else {
-        if (cursor < xml_bytes.size) {
-            auto r = add_span(result, SpanRole::Epilog, cursor, xml_bytes.size,
-                              NodeId{0}, NodeState::Preserved);
-            if (!r) return r.error();
-        }
+    } else if (cursor < xml_bytes.size) {
+        auto r = add_span(result, SpanRole::Epilog, cursor, xml_bytes.size,
+                          NodeId{0}, NodeState::Preserved);
+        if (!r) return r.error();
     }
 
     result.stats.span_count = result.spans.size();
@@ -292,9 +399,7 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes) {
 
 bool DocxImportResult::is_clean() const noexcept {
     for (const auto& span : spans) {
-        if (span.patched_bytes.has_value()) {
-            return false;
-        }
+        if (span.patched_bytes.has_value()) return false;
     }
     return true;
 }
@@ -328,18 +433,14 @@ base::Result<DocxImportResult> import_document_xml(ByteView xml_bytes) {
 
 base::Result<DocxImportResult> import_docx(ByteView zip_bytes) {
     auto package = default_opc_container().unpack(zip_bytes);
-    if (!package) {
-        return package.error();
-    }
+    if (!package) return package.error();
     const auto* doc_part = package.value().part(kDocumentXml);
     if (doc_part == nullptr) {
         return Error::make(ErrorCode::UnsupportedFormat,
                            "missing word/document.xml in OPC package");
     }
     auto result = import_xml_bytes(ByteView{doc_part->bytes.data(), doc_part->bytes.size()});
-    if (!result) {
-        return result.error();
-    }
+    if (!result) return result.error();
     result.value().package = std::move(package.value());
     if (!result.value().package.verify_preserved(result.value().bag)) {
         return Error::make(ErrorCode::Internal, "Preserve Bag not anchored in OPC package");

@@ -1,13 +1,14 @@
 name: CI (macOS)
 
-# macOS 公共 runner 排队时间显著长于 Linux/Windows，
-# 拆分为独立工作流，避免队列延迟阻塞主 CI 门禁。
-# 该工作流失败同样会在 Actions 面板显式可见，不会被掩盖。
+# macOS 公共 runner 排队时间显著长于 Linux/Windows：拆分独立工作流后，
+# 已连续两次因排队超时被 GitHub 取消（steps 为空，非代码失败），
+# 在 Actions 面板留下误导性的红色记录。
+# 因此改为「手动触发 + 每周定时验证」；主 CI 门禁仍在 Ubuntu / Windows 上每次 push 运行。
+# 注意：macOS 侧尚未经真实编译验证，需要时手动触发本工作流。
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * 1'   # 每周一 03:00 UTC
 
 jobs:
   core-macos:

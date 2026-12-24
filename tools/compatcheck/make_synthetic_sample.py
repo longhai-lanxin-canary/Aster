@@ -16,7 +16,11 @@ DOCUMENT_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:body>
 <w:p><w:pPr><w:pStyle w:val="Title"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="48"/></w:rPr><w:t>Aster &amp; Office 全离线套件</w:t></w:r></w:p>
 <w:p><w:r><w:t xml:space="preserve">段落二：&#x4E2D;&#25991; &lt;标签&gt; &quot;引号&quot;</w:t></w:r><w:r><w:br/><w:tab/></w:r></w:p>
-<w:tbl><w:tr><w:tc><w:p><w:r><w:t>表格内容</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr>
+<w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>
+<w:tr><w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/><w:gridSpan w:val="1"/></w:tcPr>
+<w:p><w:r><w:t>表格内容</w:t></w:r></w:p></w:tc>
+<w:tc><w:p><w:r><w:t>单元格二</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
 <w:sdt><w:sdtPr><w:alias w:val="内容控件"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>SDT</w:t></w:r></w:p></w:sdtContent></w:sdt>
 <w:p><w:r><w:drawing><w:inline>opaque-drawing-bytes</w:inline></w:drawing></w:r></w:p>
