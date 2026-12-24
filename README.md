@@ -4,9 +4,11 @@
 
 Aster 以 C++20 自研文档内核为基础，Qt 6.12 LTS 为桌面外壳，Windows / macOS / Linux 三平台共用同一套排版与文档模型。目标是让「同一份文档在任何电脑上都是同一页数、同一像素」，并且断网、内网、涉密环境下可完整使用。
 
-> **当前状态：工程地基（Foundation）**
-> 仓库已建立六层架构的 C++20 模块骨架、可编译的最小实现、单元测试、无头 CLI 与离线审计 CI。
-> 排版分页、OOXML 全量编解码、公式引擎与 Qt 界面尚处于接口定义与最小实现阶段，**不可用于日常文档编辑**。
+> **当前状态：Phase 1 前置实验 · UDM v1 docx 导入器骨架**
+> 仓库已建立六层架构的 C++20 模块骨架、OPC/ZIP 真实容器读写（vendored miniz 2.2.0）、
+> 基于**字节跨度锚定（span anchoring）**的 docx 保守导入器与 clean 导出器、
+> 单元测试、无头 CLI 与离线审计 CI。
+> 排版分页、OOXML 全量编解码、脏文档局部重序列化与 Qt 界面尚处于接口/最小实现阶段，**不可用于日常文档编辑**。
 > 路线采用「出口准则制」，不绑定日历工期；详见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 三项不可动摇的原则
@@ -60,9 +62,18 @@ ctest --test-dir build --output-on-failure
 ./build/tools/asterc/asterc offline-check
 ./build/tools/asterc/asterc opc-inspect sample.docx
 ./build/tools/asterc/asterc opc-roundtrip sample.docx sample.roundtrip.docx
+./build/tools/asterc/asterc docx-import sample.docx
+./build/tools/asterc/asterc docx-roundtrip sample.docx sample.roundtrip.docx
 ```
 
-`opc-inspect` 解包列出部件与 FNV-1a 校验和；`opc-roundtrip` 执行「解包 → 重打包 → 再解包」并逐部件做字节级等价校验（基于 vendored miniz 2.2.0，无 stdio、无网络）。批量真实语料验证见 [tools/compatcheck](tools/compatcheck/README.md)。
+| 命令 | 作用 |
+|---|---|
+| `opc-inspect` | 解包列出部件与 FNV-1a 校验和 |
+| `opc-roundtrip` | 解包 → 重打包 → 再解包，逐部件字节级校验（容器层） |
+| `docx-import` | 解析 `w:body` 顶层元素，保守建模进 UDM，其余原样入 Preserve Bag，报告三态统计与字节覆盖率 |
+| `docx-roundtrip` | 导入 → clean 导出 → 逐部件校验，验证 `document.xml` 字节级等价 |
+
+`docx-import` 按白名单只把纯段落 / 运行 / 基础字符与段落样式建模为 `Modelled`，表格、字段、内容控件、绘图、节属性等一律降级为只读 `Preserved` 并保留原始字节；`Dropped` 恒为 0。所有原始字节均登记到 Preserve Bag 的连续跨度锚点，覆盖率 100%。批量真实语料验证见 [tools/compatcheck](tools/compatcheck/README.md)。
 
 ### 构建含 Qt 桌面的完整工程
 
@@ -110,7 +121,7 @@ ctest --test-dir build-ui --output-on-failure
 | 阶段 | 出口准则（摘要） |
 |---|---|
 | M0 · 地基 | 核心库可构建、离线守卫生效、CI 通过（**当前阶段**） |
-| M1 · 保真证伪 | 100 份真实 Word 文档往返，`document.xml` 字节级等价率 > 95%（验证工具：[tools/compatcheck](tools/compatcheck/README.md)） |
+| M1 · 保真证伪 | 100 份真实 Word 文档往返，`document.xml` 字节级等价率 > 95%（验证工具：[tools/compatcheck](tools/compatcheck/README.md)，导入器已就位，**真实语料尚待提供**） |
 | M2 · Writer MVP | 编辑 / 保存 / 打印闭环，兼容 80% 常见排版特性 |
 | M3 · Calc & Impress | 表格公式与演示文稿达到可用 |
 | M4 · 兼容追平 | 四层防线全绿，Fidelity Matrix 公开 |

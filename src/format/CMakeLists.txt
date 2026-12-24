@@ -1,8 +1,11 @@
 add_library(aster_format STATIC
     src/codec.cpp
+    src/docx_exporter.cpp
+    src/docx_importer.cpp
     src/opc_container.cpp
     src/opc_package.cpp
-    src/preserve_bag.cpp)
+    src/preserve_bag.cpp
+    src/xml_scanner.cpp)
 
 target_include_directories(aster_format
     PUBLIC

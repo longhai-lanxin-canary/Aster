@@ -19,17 +19,18 @@
 3. **外部语料库**：绝不自产自销，使用独立第三方真实文档集
 4. **模糊 / Schema / 单元测试**：XSD 校验、OPC 合法性、单元测试
 
-## 特性矩阵（模板，随 Phase 1 实测填充）
+## 特性矩阵（UDM v1 导入器实现状态）
 
-| 格式 | 特性 | 状态 | 备注 | 验证用例 |
+「状态」列记录**当前代码路径的实际行为**，非真实语料实测比例；实测数据将在 Phase 1 的 100 份 / 500 份真实文档往返实验后填入。
+
+| 格式 | 特性 | 状态 | 实现与备注 | 验证用例 |
 |---|---|---|---|---|
-| docx | 段落 / 运行 / 基础字符样式 | Modelled | UDM v1 目标 | 待补 |
-| docx | 节 / 页眉页脚 / 分栏 | Modelled | UDM v1 目标 | 待补 |
-| docx | 表格基础 | Modelled | UDM v1 目标 | 待补 |
-| docx | 自定义 XML / 未知扩展部件 | Preserved | Preserve Bag 原样字节写回 | 待补 |
-| docx | 未建模的兼容属性 | Preserved | 锚定到 UDM 节点 | 待补 |
-| docx | 打印机私有设置 | Dropped | 需显式登记，禁止静默丢弃 | 待补 |
+| docx | 段落 / 运行 / `w:pStyle` / `w:jc` / 基础 `w:rPr` / `w:t` / `w:br` / `w:tab` | Modelled | `try_model_paragraph` 白名单全通过才建模，文本实体解码 | `tests/unit/docx_import_test.cpp` |
+| docx | 表格 / 字段 / 内容控件 / 绘图 / 批注 / 修订 / 节属性 | Preserved | 任一未知后代导致整段降级，原始字节入 Preserve Bag，只读 | `tests/unit/docx_import_test.cpp`、`make_synthetic_sample.py` |
+| docx | XML 声明、命名空间、元素间空白与注释 | Preserved | 作为 Prolog / Gap / Epilog span 原样保留，保证 100% 字节覆盖 | `tests/unit/docx_import_test.cpp` |
+| docx | 自定义 XML / 未知扩展部件 | Preserved | 未触碰的 OPC 部件逐字节原样写回 | `tests/unit/format_test.cpp` |
+| docx | 打印机私有设置 | — | **当前不丢弃**；随所在部件原样保留，未来若需丢弃须显式登记 | — |
 | xlsx | 公式 / 单元格样式 | Modelled | Phase 3 | 待补 |
 | pptx | 母版 / 形状 | Modelled | Phase 4 | 待补 |
 
-> **待验证声明**：当前表格为规范模板，非实测结果。所有实测数据将在 Phase 1 的 100 份 / 500 份真实文档往返实验后填入，并附语料来源与可复现命令。
+> **待验证声明**：目前仅用合成样例验证了代码路径的保守降级与 clean 往返；`Dropped` 恒为 0，但真实语料中的建模覆盖率与字节级等价率尚未测量，需按 [tests/corpus/README.md](../../tests/corpus/README.md) 提供独立第三方真实文档后跑出报告。

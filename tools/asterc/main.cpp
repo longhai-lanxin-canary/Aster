@@ -4,6 +4,8 @@
 #include <aster/font/font_stack.hpp>
 #include <aster/formula/engine.hpp>
 #include <aster/format/codec.hpp>
+#include <aster/format/docx_exporter.hpp>
+#include <aster/format/docx_importer.hpp>
 #include <aster/format/opc_package.hpp>
 #include <aster/format/preserve_bag.hpp>
 #include <aster/layout/engine.hpp>
@@ -33,7 +35,10 @@ void print_help() {
         "  asterc info                        运行核心模块自检\n"
         "  asterc opc-inspect <file.docx>     解包并列出 OPC 部件\n"
         "  asterc opc-roundtrip <file.docx> [out.docx]\n"
-        "                                     解包→重打包并逐部件字节级校验\n",
+        "                                     解包→重打包并逐部件字节级校验\n"
+        "  asterc docx-import <file.docx>     导入 UDM + Preserve Bag 并报告三态统计\n"
+        "  asterc docx-roundtrip <file.docx> [out.docx]\n"
+        "                                     导入→clean 导出→逐部件字节级校验\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -144,6 +149,101 @@ int opc_roundtrip(std::string_view path, std::string_view output) {
     return ok ? 0 : 1;
 }
 
+int docx_import(std::string_view path) {
+    aster::platform::install_offline_guard();
+    aster::base::ByteBuffer bytes;
+    if (!read_file(path, bytes)) {
+        std::fprintf(stderr, "无法读取文件: %.*s\n", static_cast<int>(path.size()), path.data());
+        return 1;
+    }
+    const auto imported = aster::format::import_docx(
+        aster::base::ByteView{bytes.data(), bytes.size()});
+    if (!imported) {
+        std::fprintf(stderr, "docx 导入失败: %s\n", imported.error().message.c_str());
+        return 1;
+    }
+    const auto& r = imported.value();
+    const auto counts = r.document.state_counts();
+    std::printf("docx-import: %.*s\n", static_cast<int>(path.size()), path.data());
+    std::printf("  UDM nodes      : modelled=%zu preserved=%zu dropped=%zu\n",
+                counts.modelled, counts.preserved, counts.dropped);
+    std::printf("  Modelled       : paragraphs=%zu runs=%zu\n",
+                r.stats.modelled_paragraphs, r.stats.modelled_runs);
+    std::printf("  Preserved      : elements=%zu\n", r.stats.preserved_elements);
+    std::printf("  Spans          : %zu (coverage %zu/%zu bytes, %s)\n",
+                r.stats.span_count, r.stats.covered_bytes,
+                r.stats.total_document_xml_bytes,
+                r.stats.byte_coverage_complete() ? "complete" : "INCOMPLETE");
+    std::printf("  Preserve Bag   : entries=%zu bytes=%zu integrity=%s\n",
+                r.bag.entry_count(), r.bag.total_bytes(),
+                r.bag.verify_integrity() ? "ok" : "FAILED");
+    std::printf("  OPC verify     : %s\n",
+                r.package.verify_preserved(r.bag) ? "pass" : "FAILED");
+    return r.stats.byte_coverage_complete() && r.bag.verify_integrity() &&
+                   r.package.verify_preserved(r.bag) &&
+                   counts.dropped == r.stats.dropped
+               ? 0 : 1;
+}
+
+int docx_roundtrip(std::string_view path, std::string_view output) {
+    aster::platform::install_offline_guard();
+    aster::base::ByteBuffer bytes;
+    if (!read_file(path, bytes)) {
+        std::fprintf(stderr, "无法读取文件: %.*s\n", static_cast<int>(path.size()), path.data());
+        return 1;
+    }
+    const auto& container = aster::format::default_opc_container();
+    const auto imported = aster::format::import_docx(
+        aster::base::ByteView{bytes.data(), bytes.size()});
+    if (!imported) {
+        std::fprintf(stderr, "docx 导入失败: %s\n", imported.error().message.c_str());
+        return 1;
+    }
+    const auto exported = aster::format::export_docx_clean(imported.value());
+    if (!exported) {
+        std::fprintf(stderr, "docx clean 导出失败: %s\n", exported.error().message.c_str());
+        return 1;
+    }
+    if (!output.empty() && !write_file(output,
+            aster::base::ByteView{exported.value().data(), exported.value().size()})) {
+        std::fprintf(stderr, "无法写出文件: %.*s\n", static_cast<int>(output.size()), output.data());
+        return 1;
+    }
+    const auto out_pkg = container.unpack(
+        aster::base::ByteView{exported.value().data(), exported.value().size()});
+    if (!out_pkg) {
+        std::fprintf(stderr, "导出后解包失败: %s\n", out_pkg.error().message.c_str());
+        return 1;
+    }
+
+    const auto& in_pkg = imported.value().package;
+    std::size_t equal = 0;
+    for (const auto* a : in_pkg.ordered_parts()) {
+        const auto* b = out_pkg.value().part(a->name);
+        if (b != nullptr && a->bytes == b->bytes) {
+            ++equal;
+        } else {
+            std::printf("  差异: %s (%zu -> %zu 字节)\n",
+                        a->name.c_str(), a->bytes.size(), b ? b->bytes.size() : 0);
+        }
+    }
+    const auto* doc_before = in_pkg.part("word/document.xml");
+    const auto* doc_after = out_pkg.value().part("word/document.xml");
+    const bool doc_eq = doc_before != nullptr && doc_after != nullptr &&
+                        doc_before->bytes == doc_after->bytes;
+    const bool ok = equal == in_pkg.part_count() &&
+                    out_pkg.value().part_count() == in_pkg.part_count() && doc_eq &&
+                    out_pkg.value().verify_preserved(imported.value().bag);
+    const auto& s = imported.value().stats;
+    std::printf("docx-roundtrip: modelled=%zu preserved=%zu dropped=%zu\n",
+                s.modelled_paragraphs, s.preserved_elements, s.dropped);
+    std::printf("  document.xml   : %s (%zu bytes)\n", doc_eq ? "字节级等价" : "差异",
+                doc_before ? doc_before->bytes.size() : 0);
+    std::printf("  OPC 往返       : %zu/%zu 部件字节级等价, %s\n",
+                equal, in_pkg.part_count(), ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 int offline_check() {
     const auto status = aster::platform::install_offline_guard();
     const bool ok = status == aster::platform::OfflineGuardStatus::Installed ||
@@ -223,6 +323,13 @@ int main(int argc, char* argv[]) {
     }
     if (cmd == "opc-roundtrip") {
         return argc >= 3 ? opc_roundtrip(argv[2], argc >= 4 ? argv[3] : "")
+                         : (print_help(), 2);
+    }
+    if (cmd == "docx-import") {
+        return argc >= 3 ? docx_import(argv[2]) : (print_help(), 2);
+    }
+    if (cmd == "docx-roundtrip") {
+        return argc >= 3 ? docx_roundtrip(argv[2], argc >= 4 ? argv[3] : "")
                          : (print_help(), 2);
     }
     std::fprintf(stderr, "unknown command: %.*s (use --help)\n",

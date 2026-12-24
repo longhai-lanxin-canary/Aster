@@ -23,6 +23,9 @@
 
 ```bash
 python3 tools/compatcheck/opc_roundtrip.py --self-test
+python3 tools/compatcheck/make_synthetic_sample.py /tmp/aster-e2e.docx
+./build/tools/asterc/asterc docx-import /tmp/aster-e2e.docx
+./build/tools/asterc/asterc docx-roundtrip /tmp/aster-e2e.docx /tmp/aster-e2e.rt.docx
 ```
 
 仅用于验证工具本身正确性，**不能作为兼容性证据**。
@@ -50,7 +53,8 @@ python3 tools/compatcheck/opc_roundtrip.py \
 
 - ✅ 已完成：OPC 解包/重打包（保留 ZIP 元数据）、逐部件字节级比较、差异归因、批量清单校验、JSON/Markdown 报告
 - ✅ C++ 侧已接入 vendored miniz 2.2.0 的真实 OPC 容器读写，可用 `asterc opc-roundtrip <file.docx>` 执行同等校验；Python 框架用于批量语料统计、差异定位与归因报告，两者结果可交叉验证
-- ⬜ 待 Phase 1：接入 UDM/Preserve Bag 的**真实结构化编解码**；当前两种工具验证的都是「无修改往返」的容器保真基线，不是「解析进 UDM 再写出」的端到端保真
-- ⬜ 待 Phase 1：真实 Word（COM 自动化）逐页像素 diff < 0.05% 的比对器
+- ✅ C++ 侧已落地 **UDM v1 docx 导入器 + clean 导出器**（`src/format/docx_importer.cpp` / `docx_exporter.cpp`）：XML 跨度扫描 → 保守建模 / Preserve Bag 锚定 → 按跨度逐字节还原 `document.xml`。用 `asterc docx-import <file.docx>` 查看三态统计与字节覆盖率，用 `asterc docx-roundtrip <file.docx>` 验证导入—导出闭环。合成自检样例由 `make_synthetic_sample.py` 生成（非真实语料）
+- ⬜ 待 Phase 1：脏文档的局部重序列化（仅替换被编辑节点对应的 span，其余原字节写回）；当前导入后 `is_clean()` 恒为 true，脏路径明确返回 `UnsupportedFormat` 而非静默输出
+- ⬜ 待 Phase 1：100 份独立第三方真实 docx 的基线摸底，以及真实 Word（COM 自动化）逐页像素 diff < 0.05% 的比对器
 
 > 语料来源要求见 [tests/corpus/README.md](../../tests/corpus/README.md)：必须使用独立第三方真实文档，绝不自产自销。

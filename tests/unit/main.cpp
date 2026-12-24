@@ -6,6 +6,7 @@ void test_format();
 void test_layout();
 void test_formula();
 void test_edit();
+void register_docx_import_tests();
 
 int main() {
     ASTER_CASE("base: Result / MemoryStorage / bytes_equal", test_base);
@@ -14,5 +15,6 @@ int main() {
     ASTER_CASE("layout: measure_and_break / paginate", test_layout);
     ASTER_CASE("formula: Excel semantics / errors", test_formula);
     ASTER_CASE("edit: UndoStack / redo branch", test_edit);
+    register_docx_import_tests();
     return ::aster::test::summary();
 }

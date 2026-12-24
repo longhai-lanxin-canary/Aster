@@ -43,7 +43,11 @@ jobs:
 
       - name: 往返验证框架自检（合成样例）
         if: runner.os == 'Linux'
-        run: python3 tools/compatcheck/opc_roundtrip.py --self-test
+        run: |
+          python3 tools/compatcheck/opc_roundtrip.py --self-test
+          python3 tools/compatcheck/make_synthetic_sample.py /tmp/aster-e2e.docx
+          ./build/tools/asterc/asterc docx-import /tmp/aster-e2e.docx
+          ./build/tools/asterc/asterc docx-roundtrip /tmp/aster-e2e.docx /tmp/aster-e2e.rt.docx
 
   desktop-ui:
     name: Qt6 桌面外壳 (ubuntu-24.04)

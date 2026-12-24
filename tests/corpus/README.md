@@ -41,6 +41,15 @@ python3 tools/compatcheck/opc_roundtrip.py \
   --markdown build/compat-report.md
 ```
 
+对每份文档追加三态统计与导入—导出闭环校验：
+
+```bash
+./build/tools/asterc/asterc docx-import <file.docx>
+./build/tools/asterc/asterc docx-roundtrip <file.docx> /tmp/out.docx
+```
+
+`docx-import` 输出 `Modelled` / `Preserved` / `Dropped` 节点数、span 字节覆盖率与 Preserve Bag 完整性；若 `Dropped > 0` 或覆盖率不足 100%，命令返回非零。
+
 ## 许可证
 
 语料元数据与索引以 MIT 发布；原始文档遵循各自来源许可，不随仓库分发。
