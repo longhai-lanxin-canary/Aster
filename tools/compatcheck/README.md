@@ -49,7 +49,8 @@ python3 tools/compatcheck/opc_roundtrip.py \
 ## 当前状态与边界
 
 - ✅ 已完成：OPC 解包/重打包（保留 ZIP 元数据）、逐部件字节级比较、差异归因、批量清单校验、JSON/Markdown 报告
-- ⬜ 待 Phase 1：接入 C++ `aster::format::OpcPackage` 与 UDM/Preserve Bag 的**真实结构化编解码**；本工具当前验证的是「无修改往返」的容器保真基线，不是「解析进 UDM 再写出」的端到端保真
+- ✅ C++ 侧已接入 vendored miniz 2.2.0 的真实 OPC 容器读写，可用 `asterc opc-roundtrip <file.docx>` 执行同等校验；Python 框架用于批量语料统计、差异定位与归因报告，两者结果可交叉验证
+- ⬜ 待 Phase 1：接入 UDM/Preserve Bag 的**真实结构化编解码**；当前两种工具验证的都是「无修改往返」的容器保真基线，不是「解析进 UDM 再写出」的端到端保真
 - ⬜ 待 Phase 1：真实 Word（COM 自动化）逐页像素 diff < 0.05% 的比对器
 
 > 语料来源要求见 [tests/corpus/README.md](../../tests/corpus/README.md)：必须使用独立第三方真实文档，绝不自产自销。

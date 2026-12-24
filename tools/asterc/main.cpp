@@ -4,6 +4,7 @@
 #include <aster/font/font_stack.hpp>
 #include <aster/formula/engine.hpp>
 #include <aster/format/codec.hpp>
+#include <aster/format/opc_package.hpp>
 #include <aster/format/preserve_bag.hpp>
 #include <aster/layout/engine.hpp>
 #include <aster/model/document.hpp>
@@ -11,8 +12,11 @@
 #include <aster/render/display_list.hpp>
 
 #include <cstdio>
+#include <cstdint>
+#include <fstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -25,9 +29,119 @@ void print_help() {
         "用法:\n"
         "  asterc --version         显示版本\n"
         "  asterc --help            显示帮助\n"
-        "  asterc offline-check     安装离线守卫并报告状态\n"
-        "  asterc info              运行核心模块自检\n",
+        "  asterc offline-check               安装离线守卫并报告状态\n"
+        "  asterc info                        运行核心模块自检\n"
+        "  asterc opc-inspect <file.docx>     解包并列出 OPC 部件\n"
+        "  asterc opc-roundtrip <file.docx> [out.docx]\n"
+        "                                     解包→重打包并逐部件字节级校验\n",
         static_cast<int>(kVersion.size()), kVersion.data());
+}
+
+bool read_file(std::string_view path, aster::base::ByteBuffer& out) {
+    std::ifstream in{std::string{path}, std::ios::binary};
+    if (!in) {
+        return false;
+    }
+    out.clear();
+    char c = 0;
+    while (in.get(c)) {
+        out.push_back(static_cast<aster::base::Byte>(c));
+    }
+    return in.eof();
+}
+
+bool write_file(std::string_view path, aster::base::ByteView bytes) {
+    std::ofstream out{std::string{path}, std::ios::binary};
+    if (!out) {
+        return false;
+    }
+    out.write(reinterpret_cast<const char*>(bytes.data),
+              static_cast<std::streamsize>(bytes.size));
+    return out.good();
+}
+
+int opc_inspect(std::string_view path) {
+    aster::platform::install_offline_guard();
+    aster::base::ByteBuffer bytes;
+    if (!read_file(path, bytes)) {
+        std::fprintf(stderr, "无法读取文件: %.*s\n", static_cast<int>(path.size()), path.data());
+        return 1;
+    }
+    const auto pkg = aster::format::default_opc_container().unpack(
+        aster::base::ByteView{bytes.data(), bytes.size()});
+    if (!pkg) {
+        std::fprintf(stderr, "OPC 解包失败: %s\n", pkg.error().message.c_str());
+        return 1;
+    }
+    std::printf("OPC 部件数: %zu, 解压总字节: %zu\n",
+                pkg.value().part_count(), pkg.value().total_bytes());
+    std::printf("%-48s %10s %6s %-18s\n", "PART", "BYTES", "METHOD", "FNV1A64");
+    for (const auto* part : pkg.value().ordered_parts()) {
+        const auto hash = aster::format::PreserveBag::fnv1a64(
+            aster::base::ByteView{part->bytes.data(), part->bytes.size()});
+        std::printf("%-48s %10zu %6u %016llx\n",
+                    part->name.c_str(), part->bytes.size(),
+                    static_cast<unsigned>(part->compression_method),
+                    static_cast<unsigned long long>(hash));
+    }
+    return 0;
+}
+
+int opc_roundtrip(std::string_view path, std::string_view output) {
+    aster::platform::install_offline_guard();
+    aster::base::ByteBuffer bytes;
+    if (!read_file(path, bytes)) {
+        std::fprintf(stderr, "无法读取文件: %.*s\n", static_cast<int>(path.size()), path.data());
+        return 1;
+    }
+    const auto& container = aster::format::default_opc_container();
+    const auto original = container.unpack(aster::base::ByteView{bytes.data(), bytes.size()});
+    if (!original) {
+        std::fprintf(stderr, "OPC 解包失败: %s\n", original.error().message.c_str());
+        return 1;
+    }
+    const auto packed = container.pack(original.value());
+    if (!packed) {
+        std::fprintf(stderr, "OPC 重打包失败: %s\n", packed.error().message.c_str());
+        return 1;
+    }
+    if (!output.empty() && !write_file(output,
+            aster::base::ByteView{packed.value().data(), packed.value().size()})) {
+        std::fprintf(stderr, "无法写出文件: %.*s\n", static_cast<int>(output.size()), output.data());
+        return 1;
+    }
+    const auto roundtripped = container.unpack(
+        aster::base::ByteView{packed.value().data(), packed.value().size()});
+    if (!roundtripped) {
+        std::fprintf(stderr, "重打包后解包失败: %s\n", roundtripped.error().message.c_str());
+        return 1;
+    }
+
+    std::size_t equal = 0;
+    std::size_t doc_xml_equivalent = 0;
+    std::size_t doc_xml_total = 0;
+    for (const auto* a : original.value().ordered_parts()) {
+        const auto* b = roundtripped.value().part(a->name);
+        const bool same = b != nullptr && a->bytes == b->bytes;
+        if (same) {
+            ++equal;
+        } else {
+            std::printf("  差异: %s (%zu -> %zu 字节)\n",
+                        a->name.c_str(), a->bytes.size(), b ? b->bytes.size() : 0);
+        }
+        if (a->name == "word/document.xml") {
+            ++doc_xml_total;
+            if (same) {
+                ++doc_xml_equivalent;
+            }
+        }
+    }
+    const bool ok = equal == original.value().part_count() &&
+                    roundtripped.value().part_count() == original.value().part_count();
+    std::printf("OPC 往返: %zu/%zu 部件字节级等价, document.xml %zu/%zu, %s\n",
+                equal, original.value().part_count(),
+                doc_xml_equivalent, doc_xml_total, ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
 }
 
 int offline_check() {
@@ -103,6 +217,13 @@ int main(int argc, char* argv[]) {
     }
     if (cmd == "info") {
         return info();
+    }
+    if (cmd == "opc-inspect") {
+        return argc >= 3 ? opc_inspect(argv[2]) : (print_help(), 2);
+    }
+    if (cmd == "opc-roundtrip") {
+        return argc >= 3 ? opc_roundtrip(argv[2], argc >= 4 ? argv[3] : "")
+                         : (print_help(), 2);
     }
     std::fprintf(stderr, "unknown command: %.*s (use --help)\n",
                  static_cast<int>(cmd.size()), cmd.data());

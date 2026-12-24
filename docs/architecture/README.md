@@ -21,11 +21,13 @@
 - ✅ `aster_base` / `aster_model` / `aster_format` / `aster_formula` / `aster_layout` / `aster_render` / `aster_edit` / `aster_font` / `aster_platform` 的接口与最小可编译实现
 - ✅ Preserve Bag 三态保真载体与 `Preserved` 节点只读约束
 - ✅ Excel 1900 日期系统（含 1900-02-29 兼容错误）、15 位有效数字、错误传播的最小实现
-- ✅ 无头 CLI `asterc`、86 项单元测试、离线符号审计与 `unshare -n` CI
+- ✅ 无头 CLI `asterc`（含 `opc-inspect` / `opc-roundtrip`）、103 项单元测试、离线符号审计与 `unshare -n` CI
+- ✅ vendored miniz 2.2.0（MIT），C++ 侧 OPC/ZIP 真实解包与重打包；`tools/compatcheck` 往返保真验证框架
+- ✅ 第三方依赖清单见 [docs/dependencies.md](../dependencies.md)
 
 尚未落地（属 Phase 0 后续及 Phase 1+）：
 
-- ⬜ vcpkg/conan 依赖 vendoring、Qt 6.12 LTS 与插件化 UI 骨架
+- ⬜ Qt 6.12 LTS 与插件化 UI 骨架（Qt6 窗口骨架已就位，命令总线待做）
 - ⬜ 统一字体栈的真实 HarfBuzz + ICU + FreeType 接入
 - ⬜ IPC 框架与文档工作进程崩溃隔离
 - ⬜ OPC 容器、OOXML 全量编解码与 100 份真实文档往返验证

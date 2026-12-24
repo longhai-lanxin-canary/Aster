@@ -3,12 +3,14 @@ cmake_minimum_required(VERSION 3.20)
 project(Aster
     VERSION 0.1.0
     DESCRIPTION "Aster Office — fully offline, open-source office suite"
-    LANGUAGES CXX)
+    LANGUAGES CXX C)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 include(AsterOptions)
 include(OfflineVerify)
+
+add_subdirectory(third_party/miniz)
 
 # ---------------------------------------------------------------------------
 # 公共编译选项

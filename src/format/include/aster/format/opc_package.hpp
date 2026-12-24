@@ -9,14 +9,22 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace aster::format {
 
-/// OPC 逻辑部件：ZIP 容器解包后的一个 Part，保留原始字节
+/// OPC 逻辑部件：ZIP 容器解包后的一个 Part，保留原始字节与 ZIP 元数据
 struct OpcPart {
     std::string name;                       ///< 例如 "word/document.xml"
     base::ByteBuffer bytes;                 ///< 原始字节，不做规范化
     std::uint16_t compression_method{8};    ///< ZIP DEFLATED；0 = STORED
+    std::uint16_t version_made_by{20};
+    std::uint16_t version_needed{20};
+    std::uint16_t bit_flag{0};
+    std::uint16_t internal_attr{0};
+    std::uint32_t external_attr{0};
+    std::int64_t mtime{0};                  ///< DOS/ZIP 时间戳转换后的 time_t
+    std::string comment;
 };
 
 /// OPC 包在内存中的表示（纯逻辑层，ZIP 编解码由 IOpcContainer 在 Phase 1 接入）
@@ -35,16 +43,23 @@ public:
     auto begin() const noexcept { return parts_.begin(); }
     auto end() const noexcept { return parts_.end(); }
 
+    /// 按原始 ZIP 条目顺序返回部件指针，用于整包字节级往返
+    std::vector<const OpcPart*> ordered_parts() const noexcept;
+
 private:
     std::map<std::string, OpcPart, std::less<>> parts_;
+    std::vector<std::string> order_;
 };
 
-/// OPC 容器读写接口：Phase 1 由基于 miniz / zlib 的实现填充
+/// OPC 容器读写接口，由 vendored miniz 实现
 class IOpcContainer {
 public:
     virtual ~IOpcContainer() = default;
     virtual base::Result<OpcPackage> unpack(base::ByteView bytes) const = 0;
     virtual base::Result<base::ByteBuffer> pack(const OpcPackage& package) const = 0;
 };
+
+/// 获取默认 OPC 容器实现（进程内单例，无状态、线程安全）
+ASTER_API const IOpcContainer& default_opc_container() noexcept;
 
 } // namespace aster::format

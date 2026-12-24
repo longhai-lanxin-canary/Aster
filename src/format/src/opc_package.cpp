@@ -12,8 +12,21 @@ base::Result<void> OpcPackage::add_part(OpcPart part) {
         return base::Error::make(base::ErrorCode::AlreadyExists,
                                  "opc part already exists: " + part.name);
     }
+    order_.push_back(part.name);
     parts_.emplace(part.name, std::move(part));
     return {};
+}
+
+std::vector<const OpcPart*> OpcPackage::ordered_parts() const noexcept {
+    std::vector<const OpcPart*> result;
+    result.reserve(parts_.size());
+    for (const auto& name : order_) {
+        const auto it = parts_.find(name);
+        if (it != parts_.end()) {
+            result.push_back(&it->second);
+        }
+    }
+    return result;
 }
 
 const OpcPart* OpcPackage::part(std::string_view name) const noexcept {

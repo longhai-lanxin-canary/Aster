@@ -58,7 +58,11 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/tools/asterc/asterc --version
 ./build/tools/asterc/asterc offline-check
+./build/tools/asterc/asterc opc-inspect sample.docx
+./build/tools/asterc/asterc opc-roundtrip sample.docx sample.roundtrip.docx
 ```
+
+`opc-inspect` 解包列出部件与 FNV-1a 校验和；`opc-roundtrip` 执行「解包 → 重打包 → 再解包」并逐部件做字节级等价校验（基于 vendored miniz 2.2.0，无 stdio、无网络）。批量真实语料验证见 [tools/compatcheck](tools/compatcheck/README.md)。
 
 ### 构建含 Qt 桌面的完整工程
 

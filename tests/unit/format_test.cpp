@@ -59,9 +59,12 @@ void test_format() {
     OpcPackage pkg;
     const std::string doc_xml = "<?xml version=\"1.0\"?><w:document>" + raw + "</w:document>";
     const auto dview = as_bytes(doc_xml);
-    ASTER_CHECK(pkg.add_part({"word/document.xml",
-                              ByteBuffer{dview.begin(), dview.end()}, 8}).has_value());
-    ASTER_CHECK(!pkg.add_part({"word/document.xml", {}, 8}).has_value());
+    OpcPart doc_part;
+    doc_part.name = "word/document.xml";
+    doc_part.bytes.assign(dview.begin(), dview.end());
+    doc_part.compression_method = 8;
+    ASTER_CHECK(pkg.add_part(doc_part).has_value());
+    ASTER_CHECK(!pkg.add_part(doc_part).has_value());
     ASTER_CHECK(pkg.part_count() == 1);
     ASTER_CHECK(pkg.total_bytes() == doc_xml.size());
     ASTER_CHECK(pkg.contains("word/document.xml"));
@@ -76,4 +79,35 @@ void test_format() {
     (void)bad_bag.add({"word/document.xml#fragment-2", "docx",
                        ByteBuffer{fview.begin(), fview.end()}, 0});
     ASTER_CHECK(!pkg.verify_preserved(bad_bag));
+
+    // miniz OPC 容器：pack → unpack 往返（真实 ZIP 字节）
+    const auto& container = default_opc_container();
+    const auto packed = container.pack(pkg);
+    ASTER_CHECK(packed.has_value());
+    if (packed.has_value()) {
+        const aster::base::ByteView zview{packed.value().data(), packed.value().size()};
+        const auto unpacked = container.unpack(zview);
+        ASTER_CHECK(unpacked.has_value());
+        if (unpacked.has_value()) {
+            ASTER_CHECK(unpacked.value().part_count() == 1);
+            const auto* doc = unpacked.value().part("word/document.xml");
+            ASTER_CHECK(doc != nullptr);
+            ASTER_CHECK(doc->bytes == pkg.part("word/document.xml")->bytes);
+            ASTER_CHECK(unpacked.value().verify_preserved(anchored_bag));
+        }
+        // 二次打包的解压结果必须与首次一致
+        const auto repacked = container.pack(unpacked.value());
+        ASTER_CHECK(repacked.has_value());
+        if (repacked.has_value()) {
+            const auto twice = container.unpack(
+                aster::base::ByteView{repacked.value().data(), repacked.value().size()});
+            ASTER_CHECK(twice.has_value());
+            if (twice.has_value()) {
+                ASTER_CHECK(twice.value().part("word/document.xml")->bytes ==
+                            pkg.part("word/document.xml")->bytes);
+            }
+        }
+    }
+    const std::string garbage = "not a zip archive";
+    ASTER_CHECK(!container.unpack(as_bytes(garbage)).has_value());
 }
