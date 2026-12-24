@@ -18,6 +18,11 @@ base::Result<base::ByteBuffer> export_docx_clean(const DocxImportResult& importe
         return base::Error::make(base::ErrorCode::InvalidArgument,
                                  "import result has no source OPC package");
     }
+    if (!imported.stats.package_coverage_complete() ||
+        !imported.package.verify_preserved(imported.bag)) {
+        return base::Error::make(base::ErrorCode::CorruptData,
+                                 "incomplete package coverage: refusing to write");
+    }
     const auto doc_xml = imported.rebuild_document_xml();
     if (!doc_xml) {
         return doc_xml.error();
@@ -45,6 +50,11 @@ base::Result<base::ByteBuffer> export_docx(const DocxImportResult& imported) {
         return base::Error::make(base::ErrorCode::InvalidArgument,
                                  "import result has no source OPC package");
     }
+    if (!imported.stats.package_coverage_complete() ||
+        !imported.package.verify_preserved(imported.bag)) {
+        return base::Error::make(base::ErrorCode::CorruptData,
+                                 "incomplete package coverage: refusing to write");
+    }
     const auto doc_xml = imported.rebuild_document_xml();
     if (!doc_xml) {
         return doc_xml.error();
@@ -68,6 +78,16 @@ base::Result<base::ByteBuffer> export_docx(const DocxImportResult& imported) {
         if (!added) {
             return added.error();
         }
+    }
+    // 整部件不透明锚点导出时字节不变，原条目直接带入更新后的 Preserve Bag
+    for (const auto& name : imported.opaque_parts) {
+        const auto* entry = imported.bag.find(name + "#whole");
+        if (entry == nullptr) {
+            return base::Error::make(base::ErrorCode::CorruptData,
+                                     "missing opaque preserve entry: " + name);
+        }
+        auto added = updated_bag.add(*entry);
+        if (!added) return added.error();
     }
     if (!updated_bag.verify_integrity()) {
         return base::Error::make(base::ErrorCode::CorruptData,

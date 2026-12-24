@@ -5,8 +5,11 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
 
 namespace aster::format {
 namespace {
@@ -61,6 +64,9 @@ constexpr std::array<std::string_view, 2> kCellChildren = {"w:tcPr", "w:p"};
 constexpr std::array<std::string_view, 8> kTcPrChildren = {
     "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge", "w:tcBorders",
     "w:shd", "w:vAlign", "w:tcMar"};
+constexpr std::array<std::string_view, 10> kSectPrChildren = {
+    "w:headerReference", "w:footerReference", "w:footnotePr", "w:endnotePr",
+    "w:type", "w:pgSz", "w:pgMar", "w:pgNumType", "w:cols", "w:docGrid"};
 
 /// 纯校验：不创建任何 UDM 节点，保证「先完整校验、再整体建模」，
 /// 避免白名单中途失败在文档中留下孤立节点。
@@ -279,6 +285,78 @@ std::optional<NodeId> model_table(std::string_view sv, const XmlScanResult& scan
     return table_id.value();
 }
 
+/// 节属性：子元素必须是白名单内的纯属性元素（不允许未知后代）
+bool validate_section(const XmlScanResult& scan, const XmlElementSpan& sect) {
+    if (sect.self_closing || !children_in_list(scan, sect, kSectPrChildren)) {
+        return false;
+    }
+    for (const auto& child : xml_direct_children(scan, sect)) {
+        if (!xml_direct_children(scan, child).empty()) return false;
+    }
+    return true;
+}
+
+/// 把已通过校验的 w:sectPr 建模为 Section 节点；页眉页脚引用的 r:id 另行收集
+std::optional<NodeId> model_section(std::string_view sv, const XmlScanResult& scan,
+                                    const XmlElementSpan& sect, Document& doc,
+                                    NodeId parent, ImportStats& stats,
+                                    std::vector<std::string>& reference_ids) {
+    const auto section_id = doc.create_node(NodeKind::Section);
+    if (!section_id) return std::nullopt;
+    auto* section = doc.node(section_id.value());
+
+    for (const auto& child : xml_direct_children(scan, sect)) {
+        if (child.name == "w:headerReference" || child.name == "w:footerReference") {
+            const auto rid = xml_attribute(sv, child, "r:id");
+            if (!rid) return std::nullopt;
+            const std::string kind = child.name == "w:headerReference" ? "header" : "footer";
+            const std::string type = xml_attribute(sv, child, "w:type").value_or("default");
+            section->set_property("section:" + kind + "-" + type, *rid);
+            reference_ids.push_back(*rid);
+        } else if (child.name == "w:pgSz") {
+            if (auto v = xml_attribute(sv, child, "w:w")) section->set_property("fo:page-width", *v);
+            if (auto v = xml_attribute(sv, child, "w:h")) section->set_property("fo:page-height", *v);
+            if (auto v = xml_attribute(sv, child, "w:orient")) {
+                section->set_property("fo:page-orientation", *v);
+            }
+        } else if (child.name == "w:pgMar") {
+            constexpr std::array<std::pair<std::string_view, std::string_view>, 7> kMargins = {{
+                {"w:top", "fo:margin-top"}, {"w:right", "fo:margin-right"},
+                {"w:bottom", "fo:margin-bottom"}, {"w:left", "fo:margin-left"},
+                {"w:header", "section:header-distance"},
+                {"w:footer", "section:footer-distance"}, {"w:gutter", "fo:gutter"}}};
+            for (const auto& [attr, key] : kMargins) {
+                if (auto v = xml_attribute(sv, child, attr)) {
+                    section->set_property(std::string(key), *v);
+                }
+            }
+        } else if (child.name == "w:cols") {
+            if (auto v = xml_attribute(sv, child, "w:num")) {
+                section->set_property("fo:column-count", *v);
+            }
+            if (auto v = xml_attribute(sv, child, "w:space")) {
+                section->set_property("fo:column-gap", *v);
+            }
+        } else if (child.name == "w:type") {
+            if (auto v = xml_attribute(sv, child, "w:val")) {
+                section->set_property("section:type", *v);
+            }
+        } else if (child.name == "w:docGrid") {
+            if (auto v = xml_attribute(sv, child, "w:linePitch")) {
+                section->set_property("section:line-pitch", *v);
+            }
+        } else if (child.name == "w:pgNumType") {
+            if (auto v = xml_attribute(sv, child, "w:fmt")) {
+                section->set_property("section:page-number-format", *v);
+            }
+        }
+    }
+
+    (void)doc.append(parent, section_id.value());
+    ++stats.modelled_sections;
+    return section_id.value();
+}
+
 /// 把 [cursor, end) 区间登记为一个完整字节锚点
 base::Result<void> add_span(DocxImportResult& result, SpanRole role,
                             std::size_t begin, std::size_t end,
@@ -308,7 +386,8 @@ base::Result<void> add_span(DocxImportResult& result, SpanRole role,
     return {};
 }
 
-base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes) {
+base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes,
+                                                std::vector<std::string>* reference_ids) {
     if (xml_bytes.data == nullptr && xml_bytes.size != 0) {
         return Error::make(ErrorCode::InvalidArgument, "null xml buffer");
     }
@@ -355,6 +434,13 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes) {
         } else if (child.name == "w:tbl" && validate_table(scan.value(), child)) {
             modelled = model_table(sv, scan.value(), child, result.document,
                                    result.document.root(), result.stats);
+        } else if (child.name == "w:sectPr" && validate_section(scan.value(), child)) {
+            std::vector<std::string> ids;
+            modelled = model_section(sv, scan.value(), child, result.document,
+                                     result.document.root(), result.stats, ids);
+            if (modelled && reference_ids != nullptr) {
+                reference_ids->insert(reference_ids->end(), ids.begin(), ids.end());
+            }
         }
         if (modelled) {
             node_id = *modelled;
@@ -395,6 +481,33 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes) {
     return result;
 }
 
+/// 把 .rels 中的相对 Target 归一化为 OPC 部件名；不支持的跳转返回空串
+std::string normalize_part_name(std::string_view target) {
+    if (target.empty()) return {};
+    if (target.front() == '/') return std::string(target.substr(1));
+    if (target.find("..") != std::string_view::npos) return {};
+    if (target.starts_with("word/")) return std::string(target);
+    return "word/" + std::string(target);
+}
+
+/// 解析 word/_rels/document.xml.rels，得到 rId → OPC 部件名
+std::map<std::string, std::string> parse_relationships(const OpcPackage& pkg) {
+    std::map<std::string, std::string> out;
+    const auto* part = pkg.part("word/_rels/document.xml.rels");
+    if (part == nullptr) return out;
+    const ByteView view{part->bytes.data(), part->bytes.size()};
+    const auto scan = scan_xml_elements(view);
+    if (!scan) return out;
+    const std::string_view sv = base::as_string(view);
+    for (const auto& e : scan.value().elements) {
+        if (e.name != "Relationship") continue;
+        const auto id = xml_attribute(sv, e, "Id");
+        const auto target = xml_attribute(sv, e, "Target");
+        if (id && target) out[*id] = normalize_part_name(*target);
+    }
+    return out;
+}
+
 } // namespace
 
 bool DocxImportResult::is_clean() const noexcept {
@@ -428,7 +541,7 @@ base::Result<ByteBuffer> DocxImportResult::rebuild_document_xml() const {
 }
 
 base::Result<DocxImportResult> import_document_xml(ByteView xml_bytes) {
-    return import_xml_bytes(xml_bytes);
+    return import_xml_bytes(xml_bytes, nullptr);
 }
 
 base::Result<DocxImportResult> import_docx(ByteView zip_bytes) {
@@ -439,10 +552,42 @@ base::Result<DocxImportResult> import_docx(ByteView zip_bytes) {
         return Error::make(ErrorCode::UnsupportedFormat,
                            "missing word/document.xml in OPC package");
     }
-    auto result = import_xml_bytes(ByteView{doc_part->bytes.data(), doc_part->bytes.size()});
+    std::vector<std::string> reference_ids;
+    auto result = import_xml_bytes(ByteView{doc_part->bytes.data(), doc_part->bytes.size()},
+                                   &reference_ids);
     if (!result) return result.error();
-    result.value().package = std::move(package.value());
-    if (!result.value().package.verify_preserved(result.value().bag)) {
+    auto& r = result.value();
+    r.package = std::move(package.value());
+
+    // 解析节属性中的页眉/页脚引用，得到实际 OPC 部件名
+    const auto relationships = parse_relationships(r.package);
+    for (const auto& id : reference_ids) {
+        const auto it = relationships.find(id);
+        if (it != relationships.end() && !it->second.empty()) {
+            r.referenced_parts.push_back(it->second);
+        }
+    }
+
+    // 整包覆盖：document.xml 由 spans 覆盖，其余部件逐部件登记为不透明锚点
+    for (const auto* part : r.package.ordered_parts()) {
+        if (part->name == kDocumentXml) continue;
+        PreserveEntry entry;
+        entry.key = part->name + "#whole";
+        entry.origin = "docx:" + part->name;
+        entry.raw_bytes = part->bytes;
+        entry.checksum = PreserveBag::fnv1a64(
+            ByteView{part->bytes.data(), part->bytes.size()});
+        auto added = r.bag.add(std::move(entry));
+        if (!added) return added.error();
+        r.opaque_parts.push_back(part->name);
+        ++r.stats.opaque_parts;
+        r.stats.opaque_part_bytes += part->bytes.size();
+    }
+    r.stats.total_package_bytes = r.package.total_bytes();
+    if (!r.stats.package_coverage_complete()) {
+        return Error::make(ErrorCode::Internal, "package byte coverage incomplete");
+    }
+    if (!r.package.verify_preserved(r.bag)) {
         return Error::make(ErrorCode::Internal, "Preserve Bag not anchored in OPC package");
     }
     return result;

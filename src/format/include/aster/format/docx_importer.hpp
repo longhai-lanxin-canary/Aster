@@ -41,14 +41,25 @@ struct ImportStats {
     std::size_t modelled_tables{0};
     std::size_t modelled_rows{0};
     std::size_t modelled_cells{0};
+    std::size_t modelled_sections{0};
     std::size_t preserved_elements{0};
     std::size_t dropped{0};              ///< 必须为 0：禁止静默丢弃
     std::size_t span_count{0};
     std::size_t covered_bytes{0};
     std::size_t total_document_xml_bytes{0};
+    std::size_t opaque_parts{0};         ///< 整部件 Preserved 的 OPC 部件数（document.xml 除外）
+    std::size_t opaque_part_bytes{0};
+    std::size_t total_package_bytes{0};
 
     bool byte_coverage_complete() const noexcept {
         return dropped == 0 && covered_bytes == total_document_xml_bytes;
+    }
+
+    /// 整包字节覆盖：document.xml 由 spans 覆盖，其余部件逐部件登记为不透明锚点
+    bool package_coverage_complete() const noexcept {
+        if (!byte_coverage_complete()) return false;
+        if (total_package_bytes == 0) return true;  // 仅导入 document.xml 的路径
+        return opaque_part_bytes + total_document_xml_bytes == total_package_bytes;
     }
 };
 
@@ -59,6 +70,8 @@ struct DocxImportResult {
     OpcPackage package;                       ///< 导入时的原始 OPC 包
     base::ByteBuffer original_document_xml;   ///< word/document.xml 原始字节
     std::vector<DocumentSpan> spans;          ///< 连续、无重叠、覆盖 100% 原文
+    std::vector<std::string> opaque_parts;    ///< 整部件原样保留的部件名（Preserve Bag 键为 "<name>#whole"）
+    std::vector<std::string> referenced_parts;///< sectPr 中 header/footer 引用解析出的部件名
     ImportStats stats;
 
     /// 是否所有 span 均未发生局部重序列化

@@ -92,7 +92,8 @@ void test_import_modelled_and_preserved() {
     ASTER_CHECK(r.stats.modelled_tables == 1);
     ASTER_CHECK(r.stats.modelled_rows == 1);
     ASTER_CHECK(r.stats.modelled_cells == 1);
-    ASTER_CHECK(r.stats.preserved_elements == 2);  // 字段段落, w:sectPr
+    ASTER_CHECK(r.stats.modelled_sections == 1);
+    ASTER_CHECK(r.stats.preserved_elements == 1);  // 字段段落；w:sectPr 已建模
     ASTER_CHECK(r.stats.dropped == 0);
     ASTER_CHECK(r.stats.byte_coverage_complete());
     ASTER_CHECK(r.stats.covered_bytes == kSampleXml.size());
@@ -117,6 +118,11 @@ void test_import_modelled_and_preserved() {
         if (node == nullptr) continue;
         if (node->kind() == NodeKind::Table) {
             ASTER_CHECK(node->children().size() == 1);
+            continue;
+        }
+        if (node->kind() == NodeKind::Section) {
+            const auto* width = node->properties().get_as<std::string>("fo:page-width");
+            ASTER_CHECK(width != nullptr && *width == "11906");
             continue;
         }
         ASTER_CHECK(node->kind() == NodeKind::Paragraph);
@@ -146,7 +152,7 @@ void test_import_modelled_and_preserved() {
             ++preserved_with_payload;
         }
     }
-    ASTER_CHECK(preserved_with_payload == 2);
+    ASTER_CHECK(preserved_with_payload == 1);
 }
 
 void test_docx_clean_roundtrip() {

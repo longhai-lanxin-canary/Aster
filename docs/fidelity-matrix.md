@@ -27,11 +27,12 @@
 |---|---|---|---|---|
 | docx | 段落 / 运行 / `w:pStyle` / `w:jc` / 基础 `w:rPr` / `w:t` / `w:br` / `w:tab` | Modelled | `validate_paragraph` 白名单全通过才由 `model_paragraph` 建模，文本实体解码 | `tests/unit/docx_import_test.cpp` |
 | docx | 表格 `w:tbl` → `w:tr` → `w:tc` → `w:p`；`w:tblPr` / `w:tblGrid` / `w:trPr` / `w:tcPr` / `w:gridSpan` / `w:vMerge` | Modelled | `validate_table` 递归校验后由 `model_table` 建成 UDM 树；表格属性写入 PropertyBag；表格内段落同样可局部编辑 | `tests/unit/docx_table_test.cpp`、`make_synthetic_sample.py` |
-| docx | 嵌套表格 / `w:tblPrEx` / 字段 / 内容控件 / 绘图 / 批注 / 修订 / 节属性 | Preserved | 任一未知后代导致**整个顶层元素**降级，原始字节入 Preserve Bag，只读 | `tests/unit/docx_import_test.cpp`、`tests/unit/docx_table_test.cpp`、`make_synthetic_sample.py` |
-| docx | XML 声明、命名空间、元素间空白与注释 | Preserved | 作为 Prolog / Gap / Epilog span 原样保留，保证 100% 字节覆盖 | `tests/unit/docx_import_test.cpp` |
-| docx | 自定义 XML / 未知扩展部件 | Preserved | 未触碰的 OPC 部件逐字节原样写回 | `tests/unit/format_test.cpp` |
+| docx | 节属性 `w:sectPr`：`w:pgSz` / `w:pgMar` / `w:cols` / `w:type` / `w:docGrid` / `w:pgNumType` / `w:headerReference` / `w:footerReference` | Modelled | `validate_section` 校验后由 `model_section` 建成 `Section` 节点；引用经 `.rels` 解析为实际部件名并校验存在 | `tests/unit/docx_section_test.cpp`、`make_synthetic_sample.py` |
+| docx | 嵌套表格 / `w:tblPrEx` / `w:pgBorders` / 字段 / 内容控件 / 绘图 / 批注 / 修订 | Preserved | 任一未知后代导致**整个顶层元素**降级，原始字节入 Preserve Bag，只读 | `tests/unit/docx_import_test.cpp`、`tests/unit/docx_table_test.cpp`、`tests/unit/docx_section_test.cpp`、`make_synthetic_sample.py` |
+| docx | XML 声明、命名空间、元素间空白与注释 | Preserved | 作为 Prolog / Gap / Epilog span 原样保留，保证 `document.xml` 100% 字节覆盖 | `tests/unit/docx_import_test.cpp` |
+| docx | 页眉页脚 / 关系 / 内容类型 / 自定义 XML 等**非 document.xml 部件** | Preserved | 逐部件登记为 `<part-name>#whole` 不透明锚点，整部件字节原样写回；与 span 锚点合计覆盖整包 100% 解压字节 | `tests/unit/docx_section_test.cpp`、`tests/unit/format_test.cpp` |
 | docx | 打印机私有设置 | — | **当前不丢弃**；随所在部件原样保留，未来若需丢弃须显式登记 | — |
 | xlsx | 公式 / 单元格样式 | Modelled | Phase 3 | 待补 |
 | pptx | 母版 / 形状 | Modelled | Phase 4 | 待补 |
 
-> **待验证声明**：目前仅用合成样例验证了代码路径的保守降级与 clean 往返；`Dropped` 恒为 0，但真实语料中的建模覆盖率与字节级等价率尚未测量，需按 [tests/corpus/README.md](../../tests/corpus/README.md) 提供独立第三方真实文档后跑出报告。
+> **待验证声明**：目前仅用合成样例验证了代码路径的保守降级、整包覆盖与 clean 往返；`Dropped` 恒为 0，但真实语料中的建模覆盖率与字节级等价率尚未测量，需按 [tests/corpus/README.md](../../tests/corpus/README.md) 提供独立第三方真实文档后跑出报告。`docx-import` 的返回码已把 `document.xml` span 覆盖、整包覆盖、Preserve Bag 完整性与节引用解析全部纳入门禁。

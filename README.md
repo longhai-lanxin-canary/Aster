@@ -7,9 +7,10 @@ Aster 以 C++20 自研文档内核为基础，Qt 6.12 LTS 为桌面外壳，Wind
 > **当前状态：Phase 1 前置实验 · UDM v1 docx 导入/编辑骨架**
 > 仓库已建立六层架构的 C++20 模块骨架、OPC/ZIP 真实容器读写（vendored miniz 2.2.0）、
 > 基于**字节跨度锚定（span anchoring）**的 docx 保守导入器与**局部重序列化编辑器**：
-> 段落与表格（行 / 单元格 / 合并属性）按白名单建模进 UDM，编辑文本时只替换目标 `<w:t>` 内的字节，
-> 其余所有 span 与 OPC 部件逐字节写回。
-> 排版分页、OOXML 全量编解码（页眉页脚/修订/批注等建模）与 Qt 界面尚处于接口/最小实现阶段，**不可用于日常文档编辑**。
+> 段落、表格（行 / 单元格 / 合并属性）与 `w:sectPr` 节属性按白名单建模进 UDM，
+> 编辑文本时只替换目标 `<w:t>` 内的字节，其余所有 span 与 OPC 部件逐字节写回；
+> Preserve Bag 的字节覆盖口径已从 `document.xml` 扩展到**整包**（页眉页脚等部件整部件登记）。
+> 排版分页、OOXML 全量编解码（页眉页脚内容/修订/批注等建模）与 Qt 界面尚处于接口/最小实现阶段，**不可用于日常文档编辑**。
 > 路线采用「出口准则制」，不绑定日历工期；详见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 三项不可动摇的原则
@@ -72,11 +73,13 @@ ctest --test-dir build --output-on-failure
 |---|---|
 | `opc-inspect` | 解包列出部件与 FNV-1a 校验和 |
 | `opc-roundtrip` | 解包 → 重打包 → 再解包，逐部件字节级校验（容器层） |
-| `docx-import` | 解析 `w:body` 顶层元素，保守建模进 UDM，其余原样入 Preserve Bag，报告三态统计（含表格/行/单元格）与字节覆盖率 |
+| `docx-import` | 解析 `w:body` 顶层元素，保守建模进 UDM，其余原样入 Preserve Bag，报告三态统计（含表格/行/单元格/节）、节引用解析与**整包**字节覆盖率 |
 | `docx-roundtrip` | 导入 → clean 导出 → 逐部件校验，验证 `document.xml` 字节级等价 |
 | `docx-set-text` | 按文档顺序修改第 N 个 Modelled 段落文本（**含表格单元格内段落**），仅对脏 span 做 `<w:t>` 局部重序列化并写出 |
 
-`docx-import` 采用「先完整校验、再整体建模」：`w:p` 与 `w:tbl` 的全部后代必须落在 v1 白名单内，才分别建模为 `Paragraph → Run` 与 `Table → TableRow → TableCell → Paragraph`；任一未知后代（如 `w:tblPrEx`、嵌套表格、字段、内容控件、绘图、节属性）会导致**整个顶层元素**降级为只读 `Preserved` 并保留原始字节。`Dropped` 恒为 0，所有原始字节均登记到 Preserve Bag 的连续跨度锚点，覆盖率 100%。
+`docx-import` 采用「先完整校验、再整体建模」：`w:p`、`w:tbl`、`w:sectPr` 的全部后代必须落在 v1 白名单内，才分别建模为 `Paragraph → Run`、`Table → TableRow → TableCell → Paragraph` 与 `Section`（页面尺寸/边距/分栏/页眉页脚引用等属性写入 PropertyBag）；任一未知后代（如 `w:tblPrEx`、嵌套表格、`w:pgBorders`、字段、内容控件、绘图）会导致**整个顶层元素**降级为只读 `Preserved` 并保留原始字节。
+
+节属性中的 `w:headerReference` / `w:footerReference` 会经 `word/_rels/document.xml.rels` 解析成实际 OPC 部件名并校验存在性；`document.xml` 由连续 span 锚点覆盖，其余每个 OPC 部件登记为 `<name>#whole` 不透明锚点。`Dropped` 恒为 0，两层加起来覆盖**整包 100% 解压字节**。
 
 编辑时仅目标 span 被标记为脏（表格内编辑对应整个 `w:tbl` span），脏 span 内部仅替换目标 `<w:t>` 文本区间（自动做 XML 实体编码），`w:rPr`、`w:pPr`、`w:tcPr`、表格属性、空白、注释、命名空间与其余 OPC 部件逐字节保留；超出局部补丁能力的结构性变更返回 `UnsupportedFormat` 并回滚，绝不静默输出损坏文档。批量真实语料验证见 [tools/compatcheck](tools/compatcheck/README.md)。
 
@@ -102,7 +105,7 @@ ctest --test-dir build-ui --output-on-failure
 | `src/model` | L2 | `aster_model` | UDM 文档树、PropertyBag、Document |
 | `src/formula` | L2 | `aster_formula` | Excel 行为语义公式引擎接口 |
 | `src/render` | L3 | `aster_render` | 显示列表（屏幕 / 打印 / PDF 单一绘制指令源） |
-| `src/format` | 适配层 | `aster_format` | Preserve Bag 三态保真、OPC 容器、XML 跨度扫描、docx 导入/导出/局部编辑 |
+| `src/format` | 适配层 | `aster_format` | Preserve Bag 三态保真、OPC 容器、XML 跨度扫描、docx 导入/导出/局部编辑、节属性与关系解析 |
 | `src/edit` | L4 | `aster_edit` | 命令模式与撤销/重做栈 |
 | `src/app` | L5 | `aster_shell` | Qt 6 桌面外壳（可选构建） |
 | `src/platform_impl` | L1 | `aster_platform` | 离线约束守卫与三平台唯一实现处 |

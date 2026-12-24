@@ -173,21 +173,34 @@ int docx_import(std::string_view path) {
     std::printf("docx-import: %.*s\n", static_cast<int>(path.size()), path.data());
     std::printf("  UDM nodes      : modelled=%zu preserved=%zu dropped=%zu\n",
                 counts.modelled, counts.preserved, counts.dropped);
-    std::printf("  Modelled       : paragraphs=%zu runs=%zu tables=%zu rows=%zu cells=%zu\n",
+    std::printf("  Modelled       : paragraphs=%zu runs=%zu tables=%zu rows=%zu cells=%zu sections=%zu\n",
                 r.stats.modelled_paragraphs, r.stats.modelled_runs,
-                r.stats.modelled_tables, r.stats.modelled_rows, r.stats.modelled_cells);
-    std::printf("  Preserved      : elements=%zu\n", r.stats.preserved_elements);
+                r.stats.modelled_tables, r.stats.modelled_rows, r.stats.modelled_cells,
+                r.stats.modelled_sections);
+    std::printf("  Preserved      : elements=%zu opaque-parts=%zu\n",
+                r.stats.preserved_elements, r.stats.opaque_parts);
+    std::size_t resolved_refs = 0;
+    for (const auto& name : r.referenced_parts) {
+        if (r.package.contains(name)) ++resolved_refs;
+    }
+    std::printf("  Section refs   : %zu referenced, %zu resolved\n",
+                r.referenced_parts.size(), resolved_refs);
     std::printf("  Spans          : %zu (coverage %zu/%zu bytes, %s)\n",
                 r.stats.span_count, r.stats.covered_bytes,
                 r.stats.total_document_xml_bytes,
                 r.stats.byte_coverage_complete() ? "complete" : "INCOMPLETE");
+    std::printf("  Package        : coverage %zu/%zu bytes, %s\n",
+                r.stats.opaque_part_bytes + r.stats.total_document_xml_bytes,
+                r.stats.total_package_bytes,
+                r.stats.package_coverage_complete() ? "complete" : "INCOMPLETE");
     std::printf("  Preserve Bag   : entries=%zu bytes=%zu integrity=%s\n",
                 r.bag.entry_count(), r.bag.total_bytes(),
                 r.bag.verify_integrity() ? "ok" : "FAILED");
     std::printf("  OPC verify     : %s\n",
                 r.package.verify_preserved(r.bag) ? "pass" : "FAILED");
-    return r.stats.byte_coverage_complete() && r.bag.verify_integrity() &&
+    return r.stats.package_coverage_complete() && r.bag.verify_integrity() &&
                    r.package.verify_preserved(r.bag) &&
+                   resolved_refs == r.referenced_parts.size() &&
                    counts.dropped == r.stats.dropped
                ? 0 : 1;
 }
