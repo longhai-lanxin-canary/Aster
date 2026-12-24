@@ -357,37 +357,66 @@ std::optional<NodeId> model_section(std::string_view sv, const XmlScanResult& sc
     return section_id.value();
 }
 
-/// 把 [cursor, end) 区间登记为一个完整字节锚点
-base::Result<void> add_span(DocxImportResult& result, SpanRole role,
-                            std::size_t begin, std::size_t end,
+/// 把某个部件内 [cursor, end) 区间登记为一个完整字节锚点
+base::Result<void> add_span(DocxImportResult& result, std::string_view part_name,
+                            SpanRole role, std::size_t begin, std::size_t end,
                             NodeId node_id, NodeState state) {
     if (end < begin) {
         return Error::make(ErrorCode::Internal, "invalid span bounds");
+    }
+    const auto origin = result.original_part_bytes.find(part_name);
+    if (origin == result.original_part_bytes.end() || end > origin->second.size()) {
+        return Error::make(ErrorCode::CorruptData, "span outside part bytes");
     }
     DocumentSpan span;
     span.role = role;
     span.begin = begin;
     span.end = end;
+    span.part_name = std::string(part_name);
     span.node_id = node_id;
     span.state = state;
     const auto index = result.spans.size();
     char suffix[24];
     std::snprintf(suffix, sizeof(suffix), "#span-%04zu", index);
-    span.key = std::string(kDocumentXml) + suffix;
+    span.key = span.part_name + suffix;
 
-    const auto* raw = result.original_document_xml.data() + begin;
+    const auto* raw = origin->second.data() + begin;
     const ByteBuffer bytes{raw, raw + (end - begin)};
     auto added = result.bag.add(PreserveEntry{
-        span.key, "docx:" + std::string(kDocumentXml), bytes,
+        span.key, "docx:" + span.part_name, bytes,
         PreserveBag::fnv1a64(ByteView{bytes.data(), bytes.size()})});
     if (!added) return added.error();
     result.spans.push_back(std::move(span));
-    result.stats.covered_bytes += (end - begin);
+    if (part_name == kDocumentXml) {
+        result.stats.covered_bytes += (end - begin);
+    } else {
+        result.stats.covered_part_bytes += (end - begin);
+    }
     return {};
 }
 
-base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes,
-                                                std::vector<std::string>* reference_ids) {
+/// 部件内容容器：w:body 位于 w:document 内（depth 1），w:hdr / w:ftr 通常是根元素（depth 0）
+bool is_part_container(const XmlElementSpan& e) {
+    if (e.self_closing) return false;
+    if (e.name == "w:body") return e.depth == 1;
+    if (e.name == "w:hdr" || e.name == "w:ftr") return e.depth <= 1;
+    return false;
+}
+
+/// 判断某个 OPC 部件的 XML 是否含有可建模的内容容器
+bool has_modellable_container(ByteView bytes) {
+    const auto scan = scan_xml_elements(bytes);
+    if (!scan) return false;
+    for (const auto& e : scan.value().elements) {
+        if (is_part_container(e)) return true;
+    }
+    return false;
+}
+
+/// 把单个 OPC 部件的 XML 解析进 UDM + Preserve Bag，span 偏移均相对该部件
+base::Result<void> import_part_xml(ByteView xml_bytes, std::string_view part_name,
+                                   NodeId parent, DocxImportResult& result,
+                                   std::vector<std::string>* reference_ids) {
     if (xml_bytes.data == nullptr && xml_bytes.size != 0) {
         return Error::make(ErrorCode::InvalidArgument, "null xml buffer");
     }
@@ -395,24 +424,29 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes,
     if (!scan) return scan.error();
     const std::string_view sv = base::as_string(xml_bytes);
 
-    const XmlElementSpan* body = nullptr;
+    const XmlElementSpan* container = nullptr;
     for (const auto& e : scan.value().elements) {
-        if (e.name == "w:body" && e.depth == 1 && !e.self_closing) {
-            body = &e;
+        if (is_part_container(e)) {
+            container = &e;
             break;
         }
     }
-    if (body == nullptr) {
-        return Error::make(ErrorCode::UnsupportedFormat, "missing w:body in document.xml");
+    if (container == nullptr) {
+        return Error::make(ErrorCode::UnsupportedFormat,
+                           "missing w:body / w:hdr / w:ftr in " + std::string(part_name));
     }
 
-    DocxImportResult result;
-    result.original_document_xml.assign(
+    result.original_part_bytes[std::string(part_name)].assign(
         reinterpret_cast<const Byte*>(xml_bytes.data),
         reinterpret_cast<const Byte*>(xml_bytes.data) + xml_bytes.size);
-    result.stats.total_document_xml_bytes = xml_bytes.size;
+    if (part_name == kDocumentXml) {
+        result.stats.total_document_xml_bytes = xml_bytes.size;
+    } else {
+        result.stats.total_part_bytes += xml_bytes.size;
+    }
 
-    const auto children = xml_direct_children(scan.value(), *body);
+    const auto& part_bytes = result.original_part_bytes.find(part_name)->second;
+    const auto children = xml_direct_children(scan.value(), *container);
     std::size_t cursor = 0;
     for (std::size_t i = 0; i < children.size(); ++i) {
         const auto& child = children[i];
@@ -421,7 +455,8 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes,
         }
         if (child.begin > cursor) {
             const auto role = (i == 0) ? SpanRole::Prolog : SpanRole::Gap;
-            auto r = add_span(result, role, cursor, child.begin, NodeId{0}, NodeState::Preserved);
+            auto r = add_span(result, part_name, role, cursor, child.begin,
+                              NodeId{0}, NodeState::Preserved);
             if (!r) return r.error();
         }
 
@@ -430,14 +465,14 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes,
         std::optional<NodeId> modelled;
         if (child.name == "w:p" && validate_paragraph(scan.value(), child)) {
             modelled = model_paragraph(sv, scan.value(), child, result.document,
-                                       result.document.root(), result.stats);
+                                       parent, result.stats);
         } else if (child.name == "w:tbl" && validate_table(scan.value(), child)) {
             modelled = model_table(sv, scan.value(), child, result.document,
-                                   result.document.root(), result.stats);
+                                   parent, result.stats);
         } else if (child.name == "w:sectPr" && validate_section(scan.value(), child)) {
             std::vector<std::string> ids;
             modelled = model_section(sv, scan.value(), child, result.document,
-                                     result.document.root(), result.stats, ids);
+                                     parent, result.stats, ids);
             if (modelled && reference_ids != nullptr) {
                 reference_ids->insert(reference_ids->end(), ids.begin(), ids.end());
             }
@@ -449,36 +484,34 @@ base::Result<DocxImportResult> import_xml_bytes(ByteView xml_bytes,
             const auto preserved_id = result.document.create_node(
                 NodeKind::Unknown, NodeState::Preserved);
             if (!preserved_id) return preserved_id.error();
-            const auto* raw = result.original_document_xml.data() + child.begin;
+            const auto* raw = part_bytes.data() + child.begin;
             const ByteBuffer bytes{raw, raw + (child.end - child.begin)};
             auto set = result.document.node(preserved_id.value())->set_preserved(bytes);
             if (!set) return set.error();
-            auto attach = result.document.append(result.document.root(), preserved_id.value());
+            auto attach = result.document.append(parent, preserved_id.value());
             if (!attach) return attach.error();
             node_id = preserved_id.value();
             ++result.stats.preserved_elements;
         }
-        auto r = add_span(result, SpanRole::BodyElement, child.begin, child.end,
-                          node_id, state);
+        auto r = add_span(result, part_name, SpanRole::BodyElement,
+                          child.begin, child.end, node_id, state);
         if (!r) return r.error();
         cursor = child.end;
     }
 
     if (children.empty()) {
-        auto r = add_span(result, SpanRole::Prolog, 0, xml_bytes.size,
+        auto r = add_span(result, part_name, SpanRole::Prolog, 0, xml_bytes.size,
                           NodeId{0}, NodeState::Preserved);
         if (!r) return r.error();
     } else if (cursor < xml_bytes.size) {
-        auto r = add_span(result, SpanRole::Epilog, cursor, xml_bytes.size,
+        auto r = add_span(result, part_name, SpanRole::Epilog, cursor, xml_bytes.size,
                           NodeId{0}, NodeState::Preserved);
         if (!r) return r.error();
     }
-
     result.stats.span_count = result.spans.size();
-    if (!result.stats.byte_coverage_complete()) {
-        return Error::make(ErrorCode::Internal, "span byte coverage incomplete");
-    }
-    return result;
+    result.modelled_parts.push_back(std::string(part_name));
+    ++result.stats.modelled_parts;
+    return {};
 }
 
 /// 把 .rels 中的相对 Target 归一化为 OPC 部件名；不支持的跳转返回空串
@@ -517,47 +550,74 @@ bool DocxImportResult::is_clean() const noexcept {
     return true;
 }
 
-base::Result<ByteBuffer> DocxImportResult::rebuild_document_xml() const {
+base::Result<ByteBuffer> DocxImportResult::rebuild_part_xml(std::string_view part_name) const {
+    const auto origin = original_part_bytes.find(part_name);
+    if (origin == original_part_bytes.end()) {
+        return Error::make(ErrorCode::NotFound, "no original bytes for part");
+    }
+    const auto& original = origin->second;
     ByteBuffer out;
-    out.reserve(original_document_xml.size());
+    out.reserve(original.size());
     std::size_t expected = 0;
     for (const auto& span : spans) {
-        if (span.begin != expected || span.end > original_document_xml.size() ||
-            span.end < span.begin) {
-            return Error::make(ErrorCode::CorruptData, "non-contiguous document spans");
+        if (span.part_name != part_name) continue;
+        if (span.begin != expected || span.end > original.size() || span.end < span.begin) {
+            return Error::make(ErrorCode::CorruptData, "non-contiguous part spans");
         }
         if (span.patched_bytes.has_value()) {
             out.insert(out.end(), span.patched_bytes->begin(), span.patched_bytes->end());
         } else {
-            const auto* raw = original_document_xml.data() + span.begin;
+            const auto* raw = original.data() + span.begin;
             out.insert(out.end(), raw, raw + (span.end - span.begin));
         }
         expected = span.end;
     }
-    if (expected != original_document_xml.size()) {
-        return Error::make(ErrorCode::CorruptData, "document spans do not cover original bytes");
+    if (expected != original.size()) {
+        return Error::make(ErrorCode::CorruptData, "part spans do not cover original bytes");
     }
     return out;
 }
 
+base::Result<ByteBuffer> DocxImportResult::rebuild_document_xml() const {
+    return rebuild_part_xml(kDocumentXml);
+}
+
+bool is_modelled_part(const DocxImportResult& r, std::string_view name) {
+    return std::find(r.modelled_parts.begin(), r.modelled_parts.end(), name) !=
+           r.modelled_parts.end();
+}
+
 base::Result<DocxImportResult> import_document_xml(ByteView xml_bytes) {
-    return import_xml_bytes(xml_bytes, nullptr);
+    DocxImportResult result;
+    result.original_document_xml.assign(
+        reinterpret_cast<const Byte*>(xml_bytes.data),
+        reinterpret_cast<const Byte*>(xml_bytes.data) + xml_bytes.size);
+    auto r = import_part_xml(xml_bytes, kDocumentXml, result.document.root(),
+                             result, nullptr);
+    if (!r) return r.error();
+    if (!result.stats.byte_coverage_complete()) {
+        return Error::make(ErrorCode::Internal, "span byte coverage incomplete");
+    }
+    return result;
 }
 
 base::Result<DocxImportResult> import_docx(ByteView zip_bytes) {
     auto package = default_opc_container().unpack(zip_bytes);
     if (!package) return package.error();
-    const auto* doc_part = package.value().part(kDocumentXml);
+
+    DocxImportResult r;
+    r.package = std::move(package.value());
+    const auto* doc_part = r.package.part(kDocumentXml);
     if (doc_part == nullptr) {
         return Error::make(ErrorCode::UnsupportedFormat,
                            "missing word/document.xml in OPC package");
     }
     std::vector<std::string> reference_ids;
-    auto result = import_xml_bytes(ByteView{doc_part->bytes.data(), doc_part->bytes.size()},
-                                   &reference_ids);
-    if (!result) return result.error();
-    auto& r = result.value();
-    r.package = std::move(package.value());
+    auto imported = import_part_xml(
+        ByteView{doc_part->bytes.data(), doc_part->bytes.size()},
+        kDocumentXml, r.document.root(), r, &reference_ids);
+    if (!imported) return imported.error();
+    r.original_document_xml = r.original_part_bytes.find(kDocumentXml)->second;
 
     // 解析节属性中的页眉/页脚引用，得到实际 OPC 部件名
     const auto relationships = parse_relationships(r.package);
@@ -568,9 +628,27 @@ base::Result<DocxImportResult> import_docx(ByteView zip_bytes) {
         }
     }
 
-    // 整包覆盖：document.xml 由 spans 覆盖，其余部件逐部件登记为不透明锚点
+    // 多部件建模：仅对 .rels 引用到、且含 w:hdr / w:ftr 根容器的部件建立子树
+    for (const auto& name : r.referenced_parts) {
+        if (is_modelled_part(r, name)) continue;
+        const auto* part = r.package.part(name);
+        if (part == nullptr ||
+            !has_modellable_container(ByteView{part->bytes.data(), part->bytes.size()})) {
+            continue;  // 无法建模则保持整部件不透明
+        }
+        const auto container = r.document.create_node(NodeKind::HeaderFooter);
+        if (!container) return container.error();
+        r.document.node(container.value())->set_property("part:name", name);
+        auto attach = r.document.append(r.document.root(), container.value());
+        if (!attach) return attach.error();
+        auto done = import_part_xml(ByteView{part->bytes.data(), part->bytes.size()},
+                                    name, container.value(), r, nullptr);
+        if (!done) return done.error();
+    }
+
+    // 整包覆盖：建模部件由 span 覆盖，其余部件逐部件登记为不透明锚点
     for (const auto* part : r.package.ordered_parts()) {
-        if (part->name == kDocumentXml) continue;
+        if (is_modelled_part(r, part->name)) continue;
         PreserveEntry entry;
         entry.key = part->name + "#whole";
         entry.origin = "docx:" + part->name;
@@ -584,13 +662,16 @@ base::Result<DocxImportResult> import_docx(ByteView zip_bytes) {
         r.stats.opaque_part_bytes += part->bytes.size();
     }
     r.stats.total_package_bytes = r.package.total_bytes();
+    if (!r.stats.byte_coverage_complete()) {
+        return Error::make(ErrorCode::Internal, "span byte coverage incomplete");
+    }
     if (!r.stats.package_coverage_complete()) {
         return Error::make(ErrorCode::Internal, "package byte coverage incomplete");
     }
     if (!r.package.verify_preserved(r.bag)) {
         return Error::make(ErrorCode::Internal, "Preserve Bag not anchored in OPC package");
     }
-    return result;
+    return r;
 }
 
 } // namespace aster::format

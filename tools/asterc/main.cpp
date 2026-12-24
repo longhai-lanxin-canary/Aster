@@ -14,6 +14,7 @@
 #include <aster/platform/offline_guard.hpp>
 #include <aster/render/display_list.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -185,12 +186,21 @@ int docx_import(std::string_view path) {
     }
     std::printf("  Section refs   : %zu referenced, %zu resolved\n",
                 r.referenced_parts.size(), resolved_refs);
+    std::printf("  Modelled parts : %zu (%s)\n", r.stats.modelled_parts,
+                r.stats.part_coverage_complete() ? "all anchored" : "INCOMPLETE");
+    for (const auto& name : r.modelled_parts) {
+        std::printf("      - %s\n", name.c_str());
+    }
     std::printf("  Spans          : %zu (coverage %zu/%zu bytes, %s)\n",
                 r.stats.span_count, r.stats.covered_bytes,
                 r.stats.total_document_xml_bytes,
                 r.stats.byte_coverage_complete() ? "complete" : "INCOMPLETE");
+    std::printf("  Other parts    : spans %zu/%zu bytes, opaque %zu bytes\n",
+                r.stats.covered_part_bytes, r.stats.total_part_bytes,
+                r.stats.opaque_part_bytes);
     std::printf("  Package        : coverage %zu/%zu bytes, %s\n",
-                r.stats.opaque_part_bytes + r.stats.total_document_xml_bytes,
+                r.stats.covered_bytes + r.stats.covered_part_bytes +
+                r.stats.opaque_part_bytes,
                 r.stats.total_package_bytes,
                 r.stats.package_coverage_complete() ? "complete" : "INCOMPLETE");
     std::printf("  Preserve Bag   : entries=%zu bytes=%zu integrity=%s\n",
@@ -308,11 +318,23 @@ int docx_set_text(std::string_view path, std::size_t para_index,
         return 1;
     }
     const auto& in_pkg = editor.result().package;
+    std::vector<std::string> dirty_parts;
+    for (const auto& s : editor.result().spans) {
+        if (s.patched_bytes.has_value() &&
+            std::find(dirty_parts.begin(), dirty_parts.end(), s.part_name) ==
+                dirty_parts.end()) {
+            dirty_parts.push_back(s.part_name);
+        }
+    }
     std::size_t unchanged = 0;
+    std::size_t verified_changes = 0;
     for (const auto* a : in_pkg.ordered_parts()) {
-        if (a->name == "word/document.xml") continue;
         const auto* b = out_pkg.value().part(a->name);
-        if (b != nullptr && a->bytes == b->bytes) {
+        const bool dirty = std::find(dirty_parts.begin(), dirty_parts.end(), a->name) !=
+                           dirty_parts.end();
+        if (dirty) {
+            if (b != nullptr && a->bytes != b->bytes) ++verified_changes;
+        } else if (b != nullptr && a->bytes == b->bytes) {
             ++unchanged;
         }
     }
@@ -325,12 +347,21 @@ int docx_set_text(std::string_view path, std::size_t para_index,
                 para_index, static_cast<unsigned long long>(para.value().value));
     std::printf("  dirty spans      : %zu / %zu\n",
                 editor.dirty_span_count(), editor.result().spans.size());
+    for (const auto& s : editor.result().spans) {
+        if (s.patched_bytes.has_value()) {
+            std::printf("  dirty span part  : %s\n", s.part_name.c_str());
+        }
+    }
     std::printf("  document.xml     : %zu -> %zu bytes\n",
                 doc_before ? doc_before->bytes.size() : 0,
                 doc_after ? doc_after->bytes.size() : 0);
-    std::printf("  其他 OPC 部件     : %zu/%zu 字节级等价\n",
-                unchanged, in_pkg.part_count() - (doc_before ? 1U : 0U));
-    return unchanged == in_pkg.part_count() - (doc_before ? 1U : 0U) ? 0 : 1;
+    std::printf("  未改动部件       : %zu/%zu 字节级等价\n",
+                unchanged, in_pkg.part_count() - dirty_parts.size());
+    std::printf("  脏部件           : %zu/%zu 已确认变化\n",
+                verified_changes, dirty_parts.size());
+    return unchanged == in_pkg.part_count() - dirty_parts.size() &&
+                   verified_changes == dirty_parts.size()
+               ? 0 : 1;
 }
 
 int offline_check() {

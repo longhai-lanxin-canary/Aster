@@ -30,6 +30,7 @@ enum class NodeKind : unsigned char {
     Sheet,
     Slide,
     Unknown,
+    HeaderFooter,  ///< 页眉/页脚部件容器，承载独立的 OPC 部件子树
 };
 
 /// 三态保真：与 Preserve Bag 的状态严格对应

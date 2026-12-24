@@ -205,8 +205,12 @@ base::Result<void> DocxEditor::set_run_text(NodeId run_id, std::string_view new_
     const std::string old_text = old_prop ? *old_prop : std::string{};
     run->set_property("text", std::string{new_text});
 
-    const auto patched = patch_modelled_span(span, result_.original_document_xml,
-                                             result_.document);
+    const auto origin = result_.original_part_bytes.find(span.part_name);
+    if (origin == result_.original_part_bytes.end()) {
+        run->set_property("text", old_text);
+        return Error::make(ErrorCode::CorruptData, "missing original bytes for span part");
+    }
+    const auto patched = patch_modelled_span(span, origin->second, result_.document);
     if (!patched) {
         run->set_property("text", old_text);  // 回滚，保证失败后状态不变
         return patched.error();

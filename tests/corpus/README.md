@@ -48,7 +48,7 @@ python3 tools/compatcheck/opc_roundtrip.py \
 ./build/tools/asterc/asterc docx-roundtrip <file.docx> /tmp/out.docx
 ```
 
-`docx-import` 输出 `Modelled` / `Preserved` / `Dropped` 节点数、表格/节统计、页眉页脚引用解析结果、`document.xml` span 覆盖率、**整包**字节覆盖率与 Preserve Bag 完整性；若 `Dropped > 0`、任一覆盖率不足 100%、Bag 完整性失败或节引用未解析，命令返回非零。
+`docx-import` 输出 `Modelled` / `Preserved` / `Dropped` 节点数、表格/节统计、页眉页脚引用解析结果、建模部件清单、`document.xml` / 其他建模部件 / **整包**三级字节覆盖率与 Preserve Bag 完整性；若 `Dropped > 0`、任一覆盖率不足 100%、Bag 完整性失败或节引用未解析，命令返回非零。
 
 编辑回归可在单份文档上验证增量写回只改动目标 `<w:t>`：
 

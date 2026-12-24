@@ -120,7 +120,7 @@ void test_section_modelled_and_package_coverage() {
     const auto& r = imported.value();
 
     ASTER_CHECK(r.stats.modelled_sections == 1);
-    ASTER_CHECK(r.stats.modelled_paragraphs == 1);
+    ASTER_CHECK(r.stats.modelled_paragraphs == 3);  // document.xml + header1 + footer1
     ASTER_CHECK(r.stats.preserved_elements == 0);
     ASTER_CHECK(r.stats.dropped == 0);
     ASTER_CHECK(r.stats.byte_coverage_complete());
@@ -131,15 +131,20 @@ void test_section_modelled_and_package_coverage() {
     const auto rebuilt = r.rebuild_document_xml();
     ASTER_CHECK(rebuilt.has_value() && rebuilt.value() == r.original_document_xml);
 
-    // 整包覆盖：document.xml 由 spans 覆盖，其余 5 个部件逐部件登记
-    ASTER_CHECK(r.opaque_parts.size() == 5);
-    ASTER_CHECK(r.stats.opaque_parts == 5);
-    ASTER_CHECK(has_part(r.opaque_parts, "word/header1.xml"));
-    ASTER_CHECK(has_part(r.opaque_parts, "word/footer1.xml"));
+    // 整包覆盖：3 个建模部件由各自 span 覆盖，其余 3 个部件整部件登记
+    ASTER_CHECK(r.stats.modelled_parts == 3);
+    ASTER_CHECK(has_part(r.modelled_parts, "word/document.xml"));
+    ASTER_CHECK(has_part(r.modelled_parts, "word/header1.xml"));
+    ASTER_CHECK(has_part(r.modelled_parts, "word/footer1.xml"));
+    ASTER_CHECK(r.opaque_parts.size() == 3);
+    ASTER_CHECK(r.stats.opaque_parts == 3);
+    ASTER_CHECK(!has_part(r.opaque_parts, "word/header1.xml"));
+    ASTER_CHECK(!has_part(r.opaque_parts, "word/footer1.xml"));
     ASTER_CHECK(has_part(r.opaque_parts, "word/_rels/document.xml.rels"));
     ASTER_CHECK(!has_part(r.opaque_parts, "word/document.xml"));
-    ASTER_CHECK(r.stats.opaque_part_bytes + r.stats.total_document_xml_bytes ==
-                r.stats.total_package_bytes);
+    ASTER_CHECK(r.stats.covered_bytes + r.stats.covered_part_bytes +
+                r.stats.opaque_part_bytes == r.stats.total_package_bytes);
+    ASTER_CHECK(r.stats.part_coverage_complete());
     ASTER_CHECK(r.stats.total_package_bytes == r.package.total_bytes());
     for (const auto& name : r.opaque_parts) {
         const auto* entry = r.bag.find(name + "#whole");
