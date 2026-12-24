@@ -1,0 +1,34 @@
+# 构建产物
+build/
+cmake-build-*/
+out/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+
+# IDE
+.vscode/
+.idea/
+*.user
+*.suo
+.DS_Store
+
+# 测试与临时产物
+Testing/
+*.log
+*.tmp
+.cache/
+__pycache__/
+*.pyc
+
+# 语料与黄金文件（体积大，单独管理）
+tests/corpus/*
+!tests/corpus/README.md
+tests/golden/*
+!tests/golden/README.md

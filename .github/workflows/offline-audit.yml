@@ -1,0 +1,25 @@
+name: Offline Audit
+
+# 独立的高优先级门禁：任何引入网络符号的提交都必须被拦截
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  symbols:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build binutils
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DASTER_BUILD_UI=OFF
+      - run: cmake --build build --parallel
+      - name: 扫描所有产物的未定义符号
+        run: |
+          python3 tools/offline-check/check_symbols.py \
+            build/tools/asterc/asterc \
+            build/tests/aster_unit_tests \
+            $(find build/src -name 'libaster_*.a')
+      - name: 禁用网络命名空间运行
+        run: bash tools/offline-check/check_network.sh build

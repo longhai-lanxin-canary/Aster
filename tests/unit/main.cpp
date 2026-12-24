@@ -1,0 +1,18 @@
+#include "test_framework.hpp"
+
+void test_base();
+void test_model();
+void test_format();
+void test_layout();
+void test_formula();
+void test_edit();
+
+int main() {
+    ASTER_CASE("base: Result / MemoryStorage / bytes_equal", test_base);
+    ASTER_CASE("model: UDM tree / Preserved read-only", test_model);
+    ASTER_CASE("format: Preserve Bag / CodecRegistry", test_format);
+    ASTER_CASE("layout: measure_and_break / paginate", test_layout);
+    ASTER_CASE("formula: Excel semantics / errors", test_formula);
+    ASTER_CASE("edit: UndoStack / redo branch", test_edit);
+    return ::aster::test::summary();
+}

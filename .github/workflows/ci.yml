@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  core:
+    name: 核心库与单元测试 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装构建依赖 (Ubuntu)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: 安装构建依赖 (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: 配置
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DASTER_BUILD_UI=OFF
+          -DASTER_BUILD_TESTS=ON
+          -DASTER_BUILD_TOOLS=ON
+
+      - name: 编译
+        run: cmake --build build --parallel
+
+      - name: 单元测试
+        run: ctest --test-dir build --output-on-failure
+
+      - name: 无头 CLI 自检
+        run: |
+          ./build/tools/asterc/asterc --version
+          ./build/tools/asterc/asterc offline-check
+          ./build/tools/asterc/asterc info
+
+  desktop-ui:
+    name: Qt6 桌面外壳 (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 Qt6
+        run: sudo apt-get update && sudo apt-get install -y ninja-build qt6-base-dev
+      - name: 配置
+        run: >
+          cmake -S . -B build-ui -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DASTER_BUILD_UI=ON
+      - name: 编译
+        run: cmake --build build-ui --parallel
+      - name: 单元测试
+        run: ctest --test-dir build-ui --output-on-failure
+
+  offline-audit:
+    name: 离线约束审计 (unshare -n + 符号扫描)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装构建依赖
+        run: sudo apt-get update && sudo apt-get install -y ninja-build binutils
+      - name: 配置与编译
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DASTER_BUILD_UI=OFF
+          cmake --build build --parallel
+      - name: 无网络命名空间验证
+        run: bash tools/offline-check/check_network.sh build

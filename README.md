@@ -1,0 +1,129 @@
+# Aster Office
+
+**全离线、开源、跨平台的办公套件** —— 对标 WPS / Microsoft Office，但一行网络代码都不需要。
+
+Aster 以 C++20 自研文档内核为基础，Qt 6.12 LTS 为桌面外壳，Windows / macOS / Linux 三平台共用同一套排版与文档模型。目标是让「同一份文档在任何电脑上都是同一页数、同一像素」，并且断网、内网、涉密环境下可完整使用。
+
+> **当前状态：工程地基（Foundation）**
+> 仓库已建立六层架构的 C++20 模块骨架、可编译的最小实现、单元测试、无头 CLI 与离线审计 CI。
+> 排版分页、OOXML 全量编解码、公式引擎与 Qt 界面尚处于接口定义与最小实现阶段，**不可用于日常文档编辑**。
+> 路线采用「出口准则制」，不绑定日历工期；详见 [docs/roadmap.md](docs/roadmap.md)。
+
+## 三项不可动摇的原则
+
+| 原则 | 含义 | 落地机制 |
+|---|---|---|
+| **P1 · 离线是构建产物，而非承诺** | 网络能力在编译期就不存在 | 移除 Qt Network 依赖、链接期符号扫描、CI 在 `unshare -n` 下运行、运行时 socket 断言 |
+| **P2 · 保真度可度量** | 兼容性不靠感觉，靠数字 | 真实 Word（COM 自动化）逐页像素 diff < 0.05% + LibreOffice 独立裁判 + 外部语料库 + 公开 Fidelity Matrix |
+| **P3 · 引擎可嵌入，而非仅可运行** | 引擎以库形态交付 | `libaster` 静态/动态库 + `asterc` 无头 CLI + 稳定 C ABI；排版/渲染/公式可在无 GUI 环境下调用 |
+
+## 架构概览
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ L5  应用外壳     Shell · Writer · Calc · Impress · Plugin     │  Qt 6.12 LTS
+├──────────────────────────────────────────────────────────────┤
+│ L4  交互编辑     EditEngine · IME · Command · UndoStack       │
+├──────────────────────────────────────────────────────────────┤
+│ L3  排版渲染     DisplayList · Measure → Break → Paginate     │  HarfBuzz / ICU / FreeType
+├──────────────────────────────────────────────────────────────┤
+│ L2  文档语义     UDM（统一文档模型）· Style · Sheet · Slide    │
+├──────────────────────────────────────────────────────────────┤
+│ L1  平台基础     base · font · storage · platform_impl        │
+└──────────────────────────────────────────────────────────────┘
+        ↕  格式适配层：OOXML / ODF / RTF / PDF / Legacy
+              Preserve Bag 三态保真（Modelled / Preserved / Dropped）
+```
+
+依赖方向严格单向：上层依赖下层，下层绝不反向依赖上层。格式适配层通过 L2 的纯数据接口工作，可整体替换为 Rust 实现而不触动 UI 与排版。
+
+## 快速开始
+
+### 依赖
+
+| 组件 | 最低版本 | 说明 |
+|---|---|---|
+| CMake | 3.20 | 构建系统 |
+| C++ 编译器 | GCC 13 / Clang 18 / MSVC 2022 | 需完整 C++20 支持 |
+| Ninja（可选） | 1.11 | 推荐生成器 |
+| Qt6（可选） | 6.8+，目标 6.12 LTS | 仅构建桌面 UI 时需要；核心库与 CLI 零 Qt 依赖 |
+
+### 构建核心库与无头 CLI（无需 Qt）
+
+```bash
+cmake -S . -B build -G Ninja \
+  -DASTER_BUILD_UI=OFF \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/tools/asterc/asterc --version
+./build/tools/asterc/asterc offline-check
+```
+
+### 构建含 Qt 桌面的完整工程
+
+```bash
+cmake -S . -B build-ui -G Ninja \
+  -DASTER_BUILD_UI=ON \
+  -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12/gcc_64
+cmake --build build-ui
+ctest --test-dir build-ui --output-on-failure
+```
+
+也可用 CMake Presets：`cmake --preset dev` / `cmake --build --preset dev` / `ctest --preset dev`。
+
+## 模块一览
+
+| 目录 | 层级 | 目标 | 职责 |
+|---|---|---|---|
+| `src/base` | L1 | `aster_base` | 定长类型、`Result<T,E>`、日志、存储抽象 |
+| `src/font` | L1 | `aster_font` | 跨平台统一字体栈抽象（HarfBuzz / ICU / FreeType） |
+| `src/layout` | L3 | `aster_layout` | 度量与三段式排版接口、L0–L4 缓存 |
+| `src/model` | L2 | `aster_model` | UDM 文档树、PropertyBag、Document |
+| `src/formula` | L2 | `aster_formula` | Excel 行为语义公式引擎接口 |
+| `src/render` | L3 | `aster_render` | 显示列表（屏幕 / 打印 / PDF 单一绘制指令源） |
+| `src/format` | 适配层 | `aster_format` | Preserve Bag 三态保真、Codec 注册机制 |
+| `src/edit` | L4 | `aster_edit` | 命令模式与撤销/重做栈 |
+| `src/app` | L5 | `aster_shell` | Qt 6 桌面外壳（可选构建） |
+| `src/platform_impl` | L1 | `aster_platform` | 离线约束守卫与三平台唯一实现处 |
+| `tools/asterc` | 工具 | `asterc` | 无头 CLI，格式转换 / 批量处理 / CI 集成 |
+
+## 关键设计决策
+
+- **统一文档模型（UDM）**：跨应用粘贴、撤销、查找、无障碍只实现一次
+- **跨平台统一字体栈**：统一走 HarfBuzz + ICU + FreeType，不使用 DirectWrite / CoreText，避免同一文档在 Win 是 12 页、mac 是 13 页
+- **Preserve Bag 三态保真**：能建模的才可编辑，不能建模的原样字节写回，绝不静默丢弃
+- **公式引擎对齐 Excel 行为而非数学语义**：1900 日期系统、15 位有效数字、空白三态、错误传播
+- **排版三段式**：Measure → Break（Knuth-Plass）→ Paginate（约束满足），配 L0–L4 五级缓存
+- **Widgets 为主 + Quick 为辅**：单渲染管线保证屏幕、打印、PDF 三处一致
+
+完整论证见 [docs/architecture](docs/architecture/) 与 [docs/adr](docs/adr/)。
+
+## 路线图
+
+采用**出口准则制**（Exit Criteria）：每一阶段必须在客观指标达标后才进入下一阶段，不按日历强行推进。
+
+| 阶段 | 出口准则（摘要） |
+|---|---|
+| M0 · 地基 | 核心库可构建、离线守卫生效、CI 通过（**当前阶段**） |
+| M1 · 保真证伪 | 100 份真实 Word 文档往返，Preserve Bag 字节级等价成立 |
+| M2 · Writer MVP | 编辑 / 保存 / 打印闭环，兼容 80% 常见排版特性 |
+| M3 · Calc & Impress | 表格公式与演示文稿达到可用 |
+| M4 · 兼容追平 | 四层防线全绿，Fidelity Matrix 公开 |
+| M5 · 生态 | 插件 ABI、本地扩展、社区治理 |
+
+详见 [docs/roadmap.md](docs/roadmap.md)。
+
+## 许可证
+
+按架构方案的分层许可策略：
+
+| 部分 | 许可 |
+|---|---|
+| 核心库 `libaster` 与格式适配层 | [MPL-2.0](LICENSE) |
+| 应用层（Shell / Writer / Calc / Impress UI） | [Apache-2.0](LICENSE-APACHE-2.0) |
+| 文档与兼容矩阵 | [CC-BY-4.0](docs/LICENSE-CC-BY-4.0.txt) |
+
+## 参与贡献
+
+见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。安全相关问题请按 [SECURITY.md](SECURITY.md) 私下报告。

@@ -1,0 +1,55 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "dev",
+      "displayName": "开发构建（核心库 + CLI + 测试，无需 Qt）",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ASTER_BUILD_UI": "OFF",
+        "ASTER_BUILD_TESTS": "ON",
+        "ASTER_BUILD_TOOLS": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "发布构建（核心库 + CLI）",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ASTER_BUILD_UI": "OFF",
+        "ASTER_BUILD_TESTS": "ON",
+        "ASTER_BUILD_TOOLS": "ON"
+      }
+    },
+    {
+      "name": "ui",
+      "displayName": "完整构建（含 Qt6 桌面外壳）",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/ui",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ASTER_BUILD_UI": "ON",
+        "ASTER_BUILD_TESTS": "ON",
+        "ASTER_BUILD_TOOLS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "ui", "configurePreset": "ui" }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": true }
+    }
+  ]
+}
