@@ -279,7 +279,7 @@ void test_table_cell_local_edit() {
     ASTER_CHECK(text != nullptr && *text == "A & <B> 中文 &amp; 编辑");
 }
 
-void test_table_structural_edit_rejected() {
+void test_table_external_udm_run_insertion_is_patched() {
     const auto zip = make_docx(kTableXml);
     auto imported = import_docx(ByteView{zip.data(), zip.size()});
     ASTER_CHECK(imported.has_value());
@@ -302,6 +302,8 @@ void test_table_structural_edit_rejected() {
 
     const auto extra = imported.value().document.create_node(NodeKind::Run);
     ASTER_CHECK(extra.has_value());
+    (void)imported.value().document.node(extra.value())->set_property(
+        "text", std::string{" 单元格内新增"});
     (void)imported.value().document.append(para->id(), extra.value());
 
     DocxEditor editor{std::move(imported.value())};
@@ -309,13 +311,22 @@ void test_table_structural_edit_rejected() {
     ASTER_CHECK(p1.has_value());
     if (!p1) return;
     const auto* n = editor.document().node(p1.value());
-    const auto bad = editor.set_run_text(n->children()[0], "should fail");
-    ASTER_CHECK(!bad.has_value());
-    ASTER_CHECK(bad.error().code == ErrorCode::UnsupportedFormat);
-    const auto* run = editor.document().node(n->children()[0]);
-    const auto* text = run->properties().get_as<std::string>("text");
-    ASTER_CHECK(text != nullptr && *text == "表头 & A");
-    ASTER_CHECK(editor.is_clean());
+    const auto res = editor.set_run_text(n->children()[0], "表头 & A 已改");
+    ASTER_CHECK(res.has_value());
+    ASTER_CHECK(editor.dirty_span_count() == 1);
+    const auto saved = editor.save();
+    ASTER_CHECK(saved.has_value());
+    if (!saved) return;
+    const auto reimported = import_docx(
+        ByteView{saved.value().data(), saved.value().size()});
+    ASTER_CHECK(reimported.has_value());
+    if (reimported) {
+        ASTER_CHECK(reimported.value().stats.modelled_runs == 6);  // 原 5 + 新增 1
+        ASTER_CHECK(reimported.value().stats.modelled_tables == 1);
+        ASTER_CHECK(reimported.value().stats.preserved_elements == 1);
+        ASTER_CHECK(reimported.value().stats.dropped == 0);
+        ASTER_CHECK(reimported.value().stats.package_coverage_complete());
+    }
 }
 
 } // namespace
@@ -324,5 +335,5 @@ void register_docx_table_tests() {
     ASTER_CASE("docx 表格建模白名单与 UDM 树", test_table_modelled_tree);
     ASTER_CASE("docx 表格 clean 往返字节级等价", test_table_clean_roundtrip);
     ASTER_CASE("docx 表格单元格局部编辑", test_table_cell_local_edit);
-    ASTER_CASE("docx 表格拒绝结构性变更并回滚", test_table_structural_edit_rejected);
+    ASTER_CASE("docx 表格单元格外部新增 Run 的增量补丁", test_table_external_udm_run_insertion_is_patched);
 }

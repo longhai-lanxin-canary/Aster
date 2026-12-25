@@ -30,6 +30,10 @@ public:
 
     /// 将 child 挂到 parent 末尾，返回操作结果
     base::Result<void> append(NodeId parent, NodeId child);
+    /// 将 child 插入 parent 的第 index 个位置，返回操作结果
+    base::Result<void> insert(NodeId parent, std::size_t index, NodeId child);
+    /// 从树中移除并销毁 child 及其子树；root 不可删除
+    base::Result<void> erase(NodeId child);
     std::size_t node_count() const noexcept { return nodes_.size(); }
 
     /// 统计三态节点数量，供兼容性与保真度测试使用

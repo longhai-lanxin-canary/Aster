@@ -8,7 +8,8 @@ Aster 以 C++20 自研文档内核为基础，Qt 6.12 LTS 为桌面外壳，Wind
 > 仓库已建立六层架构的 C++20 模块骨架、OPC/ZIP 真实容器读写（vendored miniz 2.2.0）、
 > 基于**字节跨度锚定（span anchoring）**的 docx 保守导入器与**局部重序列化编辑器**：
 > 段落、表格（行 / 单元格 / 合并属性）、`w:sectPr` 节属性与**页眉页脚部件内容**按白名单建模进 UDM，
-> 编辑文本时只替换目标 `<w:t>` 内的字节，其余所有 span 与 OPC 部件逐字节写回；
+> 通过 `(para-index, run-index)` 复合锚点把每次 UDM 变更映射为最小字节补丁：
+> 改文本、改 Run 样式、新增/删除 Run，其余所有 span 与 OPC 部件逐字节写回；
 > span anchoring 已泛化为**多部件**，Preserve Bag 的字节覆盖口径覆盖**整包**。
 > 排版分页、OOXML 全量编解码（修订/批注/嵌套表格等建模）与 Qt 界面尚处于接口/最小实现阶段，**不可用于日常文档编辑**。
 > 路线采用「出口准则制」，不绑定日历工期；详见 [docs/roadmap.md](docs/roadmap.md)。
@@ -67,6 +68,9 @@ ctest --test-dir build --output-on-failure
 ./build/tools/asterc/asterc docx-import sample.docx
 ./build/tools/asterc/asterc docx-roundtrip sample.docx sample.roundtrip.docx
 ./build/tools/asterc/asterc docx-set-text sample.docx 0 "新文本" sample.edited.docx
+./build/tools/asterc/asterc docx-insert-run sample.docx 0 1 "插入 Run" sample.ins.docx
+./build/tools/asterc/asterc docx-set-run-style sample.ins.docx 0 1 fo:i true sample.style.docx
+./build/tools/asterc/asterc docx-erase-run sample.style.docx 0 0 sample.final.docx
 ```
 
 | 命令 | 作用 |
@@ -75,13 +79,15 @@ ctest --test-dir build --output-on-failure
 | `opc-roundtrip` | 解包 → 重打包 → 再解包，逐部件字节级校验（容器层） |
 | `docx-import` | 解析 `w:body` 顶层元素，保守建模进 UDM，其余原样入 Preserve Bag，报告三态统计（含表格/行/单元格/节）、节引用解析与**整包**字节覆盖率 |
 | `docx-roundtrip` | 导入 → clean 导出 → 逐部件校验，验证 `document.xml` 字节级等价 |
-| `docx-set-text` | 按文档顺序修改第 N 个 Modelled 段落文本（**含表格单元格与页眉页脚内段落**），仅对脏 span 所属部件做 `<w:t>` 局部重序列化并写出 |
+| `docx-set-text` | 按文档顺序修改第 N 个 Modelled 段落文本（**含表格单元格与页眉页脚内段落**） |
+| `docx-insert-run` / `docx-erase-run` | 在段落指定位置插入 / 删除 Run（结构性编辑） |
+| `docx-set-run-style` | 修改 Run 样式属性（`fo:b` / `fo:i` / `fo:u` / `fo:font-size` / `fo:font-family`） |
 
 `docx-import` 采用「先完整校验、再整体建模」：`w:p`、`w:tbl`、`w:sectPr` 的全部后代必须落在 v1 白名单内，才分别建模为 `Paragraph → Run`、`Table → TableRow → TableCell → Paragraph` 与 `Section`（页面尺寸/边距/分栏/页眉页脚引用等属性写入 PropertyBag）；任一未知后代（如 `w:tblPrEx`、嵌套表格、`w:pgBorders`、字段、内容控件、绘图）会导致**整个顶层元素**降级为只读 `Preserved` 并保留原始字节。
 
 节属性中的 `w:headerReference` / `w:footerReference` 会经 `word/_rels/document.xml.rels` 解析成实际 OPC 部件名并校验存在性。**span anchoring 是多部件的**：被引用且含 `w:hdr` / `w:ftr` 根容器的部件，会在 UDM 中生成 `HeaderFooter` 子树并按自身字节偏移建立 span；这些 span 的 Preserve Bag 键为 `<part-name>#span-NNNN`，`verify_preserved()` 按 `#` 前缀定位部件。未被引用或无法建模的部件仍登记为 `<name>#whole` 不透明锚点。`Dropped` 恒为 0，三层加起来覆盖**整包 100% 解压字节**。
 
-编辑时仅目标 span 被标记为脏（表格内编辑对应整个 `w:tbl` span；页眉内编辑对应 `word/header1.xml` 的 span），脏 span 内部仅替换目标 `<w:t>` 文本区间（自动做 XML 实体编码），`w:rPr`、`w:pPr`、`w:tcPr`、表格/节属性、空白、注释、命名空间与**其余所有 OPC 部件**逐字节保留；CLI 会核验「只有脏 span 所属部件发生变化」。超出局部补丁能力的结构性变更返回 `UnsupportedFormat` 并回滚，绝不静默输出损坏文档。批量真实语料验证见 [tools/compatcheck](tools/compatcheck/README.md)。
+编辑时仅目标 span 被标记为脏（表格内编辑对应整个 `w:tbl` span；页眉内编辑对应 `word/header1.xml` 的 span）。导入器为每个 Run 写入 `(xml:para-index, xml:run-index)` 复合锚点；`DocxEditor` 每次变更都基于原始 span 字节与当前 UDM 子树**重新生成完整补丁列表**（替换 `<w:t>` 文本区间、替换/插入 `w:rPr` 属性元素、插入或删除 `<w:r>` 字节），再校验补丁互不重叠且输出 XML 合法。`w:pPr`、`w:tcPr`、表格/节属性、空白、注释、命名空间与**其余所有 OPC 部件**逐字节保留；CLI 会核验「只有脏 span 所属部件发生变化」，幂等编辑允许脏部件无字节变化。不支持的样式键或操作返回 `UnsupportedFormat` / `PreservedOnly` 并完整回滚 UDM，绝不静默输出损坏文档。批量真实语料验证见 [tools/compatcheck](tools/compatcheck/README.md)。
 
 ### 构建含 Qt 桌面的完整工程
 

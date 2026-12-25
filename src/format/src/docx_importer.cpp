@@ -120,13 +120,18 @@ bool validate_table(const XmlScanResult& scan, const XmlElementSpan& tbl) {
 }
 
 /// 把已通过白名单校验的 w:p 建模为 Paragraph + Run，挂到 parent 下
+/// para_index 为该 span 内 w:p 的全局序号（文档顺序），用于复合锚定
 std::optional<NodeId> model_paragraph(std::string_view sv, const XmlScanResult& scan,
                                       const XmlElementSpan& para, Document& doc,
-                                      NodeId parent, ImportStats& stats) {
+                                      NodeId parent, ImportStats& stats,
+                                      std::size_t& para_index) {
     const auto para_id = doc.create_node(NodeKind::Paragraph);
     if (!para_id) return std::nullopt;
     auto* para_node = doc.node(para_id.value());
+    const auto my_para_index = para_index++;
+    para_node->set_property("xml:para-index", static_cast<std::int64_t>(my_para_index));
 
+    std::size_t xml_run_index = 0;
     for (const auto& child : xml_direct_children(scan, para)) {
         if (child.name == "w:pPr") {
             for (const auto& ppr : xml_direct_children(scan, child)) {
@@ -147,6 +152,11 @@ std::optional<NodeId> model_paragraph(std::string_view sv, const XmlScanResult& 
         const auto run_id = doc.create_node(NodeKind::Run);
         if (!run_id) return std::nullopt;
         auto* run_node = doc.node(run_id.value());
+        // 与原 XML 中「第 my_para_index 个 w:p 内第 N 个 w:r」的复合锚定；
+        // 新插入的 Run 不带这两个属性
+        run_node->set_property("xml:para-index", static_cast<std::int64_t>(my_para_index));
+        run_node->set_property("xml:run-index",
+                               static_cast<std::int64_t>(xml_run_index++));
 
         std::string text;
         bool has_break = false;
@@ -197,7 +207,8 @@ std::optional<NodeId> model_paragraph(std::string_view sv, const XmlScanResult& 
 /// 把已通过白名单校验的 w:tbl 建模为 Table → TableRow → TableCell → Paragraph
 std::optional<NodeId> model_table(std::string_view sv, const XmlScanResult& scan,
                                   const XmlElementSpan& tbl, Document& doc,
-                                  NodeId parent, ImportStats& stats) {
+                                  NodeId parent, ImportStats& stats,
+                                  std::size_t& para_index) {
     const auto table_id = doc.create_node(NodeKind::Table);
     if (!table_id) return std::nullopt;
     auto* table_node = doc.node(table_id.value());
@@ -267,7 +278,8 @@ std::optional<NodeId> model_table(std::string_view sv, const XmlScanResult& scan
                             }
                         }
                     } else if (cc.name == "w:p") {
-                        if (!model_paragraph(sv, scan, cc, doc, cell_id.value(), stats)) {
+                        if (!model_paragraph(sv, scan, cc, doc, cell_id.value(), stats,
+                                             para_index)) {
                             return std::nullopt;
                         }
                     }
@@ -460,15 +472,16 @@ base::Result<void> import_part_xml(ByteView xml_bytes, std::string_view part_nam
             if (!r) return r.error();
         }
 
+        std::size_t para_index = 0;  ///< 每个 body 顶层元素（span）内的 w:p 局部序号
         NodeId node_id{0};
         NodeState state = NodeState::Preserved;
         std::optional<NodeId> modelled;
         if (child.name == "w:p" && validate_paragraph(scan.value(), child)) {
             modelled = model_paragraph(sv, scan.value(), child, result.document,
-                                       parent, result.stats);
+                                       parent, result.stats, para_index);
         } else if (child.name == "w:tbl" && validate_table(scan.value(), child)) {
             modelled = model_table(sv, scan.value(), child, result.document,
-                                   parent, result.stats);
+                                   parent, result.stats, para_index);
         } else if (child.name == "w:sectPr" && validate_section(scan.value(), child)) {
             std::vector<std::string> ids;
             modelled = model_section(sv, scan.value(), child, result.document,

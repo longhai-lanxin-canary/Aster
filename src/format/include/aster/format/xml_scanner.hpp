@@ -43,6 +43,9 @@ ASTER_API std::string decode_xml_text(std::string_view raw);
 /// 编码 XML 文本内容：仅转义 & < >，保留 UTF-8 字节与引号原样
 ASTER_API std::string encode_xml_text(std::string_view raw);
 
+/// 编码 XML 属性值：转义 & < > "，用于生成最小属性补丁
+ASTER_API std::string encode_xml_attr(std::string_view raw);
+
 /// 返回给定元素的直接子元素跨度（按文档顺序）
 ASTER_API std::vector<XmlElementSpan> xml_direct_children(
     const XmlScanResult& scan, const XmlElementSpan& parent);

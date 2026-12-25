@@ -57,6 +57,7 @@ public:
     NodeId id() const noexcept { return id_; }
     NodeKind kind() const noexcept { return kind_; }
     NodeState state() const noexcept { return state_; }
+    PropertyBag& properties() noexcept { return properties_; }
     const PropertyBag& properties() const noexcept { return properties_; }
     const std::vector<NodeId>& children() const noexcept { return children_; }
     NodeId parent() const noexcept { return parent_; }
@@ -69,6 +70,8 @@ public:
     base::Result<void> set_preserved(base::ByteBuffer payload);
 
     void append_child(NodeId child);
+    void insert_child(std::size_t index, NodeId child);
+    void erase_child(NodeId child) noexcept;
     void set_parent(NodeId parent) noexcept { parent_ = parent; }
 
 private:

@@ -10,7 +10,7 @@
 | **Preserved** | 未建模，原样字节保留 | ❌（只读） | 字节级等价写回，由 Preserve Bag 承载 |
 | **Dropped** | 确认可安全丢弃 | — | 必须在此矩阵中显式登记；**禁止静默丢弃** |
 
-代码层约束：`NodeState::Preserved` 节点调用 `set_property()` 返回 `ErrorCode::PreservedOnly`（见 `src/model` 与 `tests/unit/model_test.cpp`）。`DocxEditor` 对脏 span 仅做 `<w:t>` 文本区间补丁（段落与表格 span 统一处理），结构性变更返回 `UnsupportedFormat` 并回滚 UDM 属性（见 `tests/unit/docx_edit_test.cpp`、`tests/unit/docx_table_test.cpp`）。
+代码层约束：`NodeState::Preserved` 节点调用 `set_property()` 返回 `ErrorCode::PreservedOnly`（见 `src/model` 与 `tests/unit/model_test.cpp`）。`DocxEditor` 基于 `(xml:para-index, xml:run-index)` 复合锚点生成最小字节补丁，支持文本替换、Run 样式属性修改与 Run 插入/删除；不支持的样式键或 Preserved 节点操作返回 `UnsupportedFormat` / `PreservedOnly` 并回滚 UDM（见 `tests/unit/docx_structural_test.cpp`、`tests/unit/docx_edit_test.cpp`、`tests/unit/docx_table_test.cpp`）。
 
 ## 兼容性四层防线
 

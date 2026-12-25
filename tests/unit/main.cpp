@@ -11,6 +11,7 @@ void register_docx_edit_tests();
 void register_docx_table_tests();
 void register_docx_section_tests();
 void register_docx_multipart_tests();
+void register_docx_structural_tests();
 
 int main() {
     ASTER_CASE("base: Result / MemoryStorage / bytes_equal", test_base);
@@ -24,5 +25,6 @@ int main() {
     register_docx_table_tests();
     register_docx_section_tests();
     register_docx_multipart_tests();
+    register_docx_structural_tests();
     return ::aster::test::summary();
 }

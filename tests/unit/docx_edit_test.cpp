@@ -195,13 +195,14 @@ void test_preserved_edit_rejected() {
     ASTER_CHECK(editor.is_clean());
 }
 
-void test_structural_edit_rejected_and_rolled_back() {
+void test_external_udm_run_insertion_is_patched() {
     const auto zip = make_docx(kEditableXml);
     auto imported = import_docx(ByteView{zip.data(), zip.size()});
     ASTER_CHECK(imported.has_value());
     if (!imported) return;
 
-    // 模拟结构性变更：向 Modelled 段落追加一个未映射的 Run
+    // 外部直接向 UDM 追加一个无锚点属性的 Run，再调用 set_run_text；
+    // 补丁引擎应保留原 Run 并将新 Run 作为最小插入补丁写出
     const aster::format::DocumentSpan* first_modelled = nullptr;
     for (const auto& s : imported.value().spans) {
         if (s.role == SpanRole::BodyElement && s.state == NodeState::Modelled) {
@@ -215,6 +216,8 @@ void test_structural_edit_rejected_and_rolled_back() {
     ASTER_CHECK(p0 != nullptr && p0->kind() == NodeKind::Paragraph);
     const auto extra = imported.value().document.create_node(NodeKind::Run);
     ASTER_CHECK(extra.has_value());
+    (void)imported.value().document.node(extra.value())->set_property(
+        "text", std::string{" 外部新增"});
     (void)imported.value().document.append(p0->id(), extra.value());
 
     DocxEditor editor{std::move(imported.value())};
@@ -222,14 +225,21 @@ void test_structural_edit_rejected_and_rolled_back() {
     ASTER_CHECK(para0.has_value());
     if (!para0) return;
     const auto* node = editor.document().node(para0.value());
-    const auto bad = editor.set_run_text(node->children()[0], "should fail");
-    ASTER_CHECK(!bad.has_value());
-    ASTER_CHECK(bad.error().code == ErrorCode::UnsupportedFormat);
-    // 失败后 UDM 属性已回滚，且没有留下脏 span
-    const auto* run = editor.document().node(node->children()[0]);
-    const auto* text = run->properties().get_as<std::string>("text");
-    ASTER_CHECK(text != nullptr && *text == "Hello & World");
-    ASTER_CHECK(editor.is_clean());
+    ASTER_CHECK(node->children().size() == 3);
+    const auto res = editor.set_run_text(node->children()[0], "Hello & Aster");
+    ASTER_CHECK(res.has_value());
+    ASTER_CHECK(!editor.is_clean());
+    const auto saved = editor.save();
+    ASTER_CHECK(saved.has_value());
+    if (!saved) return;
+    const auto reimported = import_docx(
+        ByteView{saved.value().data(), saved.value().size()});
+    ASTER_CHECK(reimported.has_value());
+    if (reimported) {
+        ASTER_CHECK(reimported.value().stats.modelled_runs == 4);  // 原 3 + 新增 1
+        ASTER_CHECK(reimported.value().stats.dropped == 0);
+        ASTER_CHECK(reimported.value().stats.byte_coverage_complete());
+    }
 }
 
 } // namespace
@@ -238,5 +248,5 @@ void register_docx_edit_tests() {
     ASTER_CASE("XML 文本编码", test_encode_xml_text);
     ASTER_CASE("docx 局部文本补丁与增量写回", test_local_text_patch);
     ASTER_CASE("docx 拒绝编辑 Preserved 节点", test_preserved_edit_rejected);
-    ASTER_CASE("docx 拒绝结构性变更并回滚", test_structural_edit_rejected_and_rolled_back);
+    ASTER_CASE("docx 外部 UDM 新增 Run 的增量补丁", test_external_udm_run_insertion_is_patched);
 }

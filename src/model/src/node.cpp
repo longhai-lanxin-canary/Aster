@@ -1,5 +1,6 @@
 #include <aster/model/node.hpp>
 
+#include <algorithm>
 #include <utility>
 
 namespace aster::model {
@@ -27,6 +28,15 @@ base::Result<void> DocumentNode::set_preserved(base::ByteBuffer payload) {
 
 void DocumentNode::append_child(NodeId child) {
     children_.push_back(child);
+}
+
+void DocumentNode::insert_child(std::size_t index, NodeId child) {
+    const auto pos = index <= children_.size() ? index : children_.size();
+    children_.insert(children_.begin() + static_cast<std::ptrdiff_t>(pos), child);
+}
+
+void DocumentNode::erase_child(NodeId child) noexcept {
+    children_.erase(std::remove(children_.begin(), children_.end(), child), children_.end());
 }
 
 } // namespace aster::model

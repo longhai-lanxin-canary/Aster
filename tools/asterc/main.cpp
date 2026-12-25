@@ -45,7 +45,12 @@ void print_help() {
         "                                     导入→clean 导出→逐部件字节级校验\n"
         "  asterc docx-set-text <file.docx> <para-index> <new-text> <out.docx>\n"
         "                                     按文档顺序修改第 N 个 Modelled 段落文本\n"
-        "                                     （含表格单元格内段落）并局部重序列化\n",
+        "                                     （含表格单元格与页眉页脚内段落）并局部重序列化\n"
+        "  asterc docx-insert-run <file.docx> <para-index> <run-index> <text> <out.docx>\n"
+        "  asterc docx-erase-run <file.docx> <para-index> <run-index> <out.docx>\n"
+        "  asterc docx-set-run-style <file.docx> <para-index> <run-index> <key> <value> <out.docx>\n"
+        "                                     结构性编辑：插入/删除 Run 或修改 Run 样式\n"
+        "                                     样式键: fo:b / fo:i / fo:u / fo:font-size / fo:font-family\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -359,9 +364,125 @@ int docx_set_text(std::string_view path, std::size_t para_index,
                 unchanged, in_pkg.part_count() - dirty_parts.size());
     std::printf("  脏部件           : %zu/%zu 已确认变化\n",
                 verified_changes, dirty_parts.size());
-    return unchanged == in_pkg.part_count() - dirty_parts.size() &&
-                   verified_changes == dirty_parts.size()
-               ? 0 : 1;
+    // 幂等编辑（如重复设置同一样式）允许脏部件字节不变，只强制未触及部件逐字节等价
+    return unchanged == in_pkg.part_count() - dirty_parts.size() ? 0 : 1;
+}
+
+bool parse_index(const char* text, std::size_t& out) {
+    char* end = nullptr;
+    const auto value = std::strtoul(text, &end, 10);
+    if (end == text || *end != '\0') return false;
+    out = static_cast<std::size_t>(value);
+    return true;
+}
+
+/// 结构性编辑：插入 / 删除 Run，或修改 Run 样式属性
+int docx_run_edit(std::string_view path, std::size_t para_index,
+                  std::size_t run_index, std::string_view op,
+                  std::string_view arg1, std::string_view arg2,
+                  std::string_view output) {
+    aster::platform::install_offline_guard();
+    aster::base::ByteBuffer bytes;
+    if (!read_file(path, bytes)) {
+        std::fprintf(stderr, "无法读取文件: %.*s\n", static_cast<int>(path.size()), path.data());
+        return 1;
+    }
+    auto imported = aster::format::import_docx(
+        aster::base::ByteView{bytes.data(), bytes.size()});
+    if (!imported) {
+        std::fprintf(stderr, "docx 导入失败: %s\n", imported.error().message.c_str());
+        return 1;
+    }
+    aster::format::DocxEditor editor{std::move(imported.value())};
+    const auto para = editor.modelled_paragraph(para_index);
+    if (!para) {
+        std::fprintf(stderr, "找不到第 %zu 个 Modelled 段落: %s\n",
+                     para_index, para.error().message.c_str());
+        return 1;
+    }
+    if (op != "insert") {
+        const auto run = editor.run_at(para.value(), run_index);
+        if (!run) {
+            std::fprintf(stderr, "找不到第 %zu 个 Run: %s\n",
+                         run_index, run.error().message.c_str());
+            return 1;
+        }
+        if (op == "erase") {
+            const auto res = editor.erase_run(run.value());
+            if (!res) {
+                std::fprintf(stderr, "删除 Run 失败: %s\n", res.error().message.c_str());
+                return 1;
+            }
+        } else if (op == "style") {
+            aster::model::PropertyValue pv{std::string{arg2}};
+            if (arg1 == "fo:b" || arg1 == "fo:i") {
+                pv = (arg2 == "true" || arg2 == "1" || arg2 == "on");
+            }
+            const auto res = editor.set_run_property(run.value(), arg1, std::move(pv));
+            if (!res) {
+                std::fprintf(stderr, "修改 Run 样式失败: %s\n", res.error().message.c_str());
+                return 1;
+            }
+        }
+    } else {
+        const auto inserted = editor.insert_run(para.value(), run_index, arg1);
+        if (!inserted) {
+            std::fprintf(stderr, "插入 Run 失败: %s\n", inserted.error().message.c_str());
+            return 1;
+        }
+    }
+
+    const auto saved = editor.save();
+    if (!saved) {
+        std::fprintf(stderr, "保存失败: %s\n", saved.error().message.c_str());
+        return 1;
+    }
+    if (!write_file(output,
+            aster::base::ByteView{saved.value().data(), saved.value().size()})) {
+        std::fprintf(stderr, "无法写出文件: %.*s\n",
+                     static_cast<int>(output.size()), output.data());
+        return 1;
+    }
+    const auto out_pkg = aster::format::default_opc_container().unpack(
+        aster::base::ByteView{saved.value().data(), saved.value().size()});
+    if (!out_pkg) return 1;
+
+    std::vector<std::string> dirty_parts;
+    for (const auto& s : editor.result().spans) {
+        if (s.patched_bytes.has_value() &&
+            std::find(dirty_parts.begin(), dirty_parts.end(), s.part_name) ==
+                dirty_parts.end()) {
+            dirty_parts.push_back(s.part_name);
+        }
+    }
+    std::size_t unchanged = 0;
+    std::size_t verified_changes = 0;
+    for (const auto* a : editor.result().package.ordered_parts()) {
+        const auto* b = out_pkg.value().part(a->name);
+        const bool dirty = std::find(dirty_parts.begin(), dirty_parts.end(), a->name) !=
+                           dirty_parts.end();
+        if (dirty) {
+            if (b != nullptr && a->bytes != b->bytes) ++verified_changes;
+        } else if (b != nullptr && a->bytes == b->bytes) {
+            ++unchanged;
+        }
+    }
+    std::printf("docx-run-edit (%.*s): %.*s -> %.*s\n",
+                static_cast<int>(op.size()), op.data(),
+                static_cast<int>(path.size()), path.data(),
+                static_cast<int>(output.size()), output.data());
+    std::printf("  paragraph/run   : %zu / %zu\n", para_index, run_index);
+    std::printf("  dirty spans     : %zu / %zu\n",
+                editor.dirty_span_count(), editor.result().spans.size());
+    for (const auto& name : dirty_parts) {
+        std::printf("  dirty part      : %s\n", name.c_str());
+    }
+    std::printf("  未改动部件       : %zu/%zu 字节级等价\n",
+                unchanged, editor.result().package.part_count() - dirty_parts.size());
+    std::printf("  脏部件           : %zu/%zu 已确认变化\n",
+                verified_changes, dirty_parts.size());
+    // 幂等编辑允许脏部件字节不变，只强制未触及部件逐字节等价
+    return unchanged == editor.result().package.part_count() - dirty_parts.size() ? 0 : 1;
 }
 
 int offline_check() {
@@ -453,17 +574,40 @@ int main(int argc, char* argv[]) {
                          : (print_help(), 2);
     }
     if (cmd == "docx-set-text") {
-        if (argc < 6) {
-            print_help();
-            return 2;
-        }
-        char* end = nullptr;
-        const auto index = std::strtoul(argv[3], &end, 10);
-        if (end == argv[3] || *end != '\0') {
+        if (argc < 6) { print_help(); return 2; }
+        std::size_t index = 0;
+        if (!parse_index(argv[3], index)) {
             std::fprintf(stderr, "invalid paragraph index: %s\n", argv[3]);
             return 2;
         }
-        return docx_set_text(argv[2], static_cast<std::size_t>(index), argv[4], argv[5]);
+        return docx_set_text(argv[2], index, argv[4], argv[5]);
+    }
+    if (cmd == "docx-insert-run") {
+        if (argc < 7) { print_help(); return 2; }
+        std::size_t pi = 0, ri = 0;
+        if (!parse_index(argv[3], pi) || !parse_index(argv[4], ri)) {
+            std::fprintf(stderr, "invalid paragraph/run index\n");
+            return 2;
+        }
+        return docx_run_edit(argv[2], pi, ri, "insert", argv[5], "", argv[6]);
+    }
+    if (cmd == "docx-erase-run") {
+        if (argc < 6) { print_help(); return 2; }
+        std::size_t pi = 0, ri = 0;
+        if (!parse_index(argv[3], pi) || !parse_index(argv[4], ri)) {
+            std::fprintf(stderr, "invalid paragraph/run index\n");
+            return 2;
+        }
+        return docx_run_edit(argv[2], pi, ri, "erase", "", "", argv[5]);
+    }
+    if (cmd == "docx-set-run-style") {
+        if (argc < 8) { print_help(); return 2; }
+        std::size_t pi = 0, ri = 0;
+        if (!parse_index(argv[3], pi) || !parse_index(argv[4], ri)) {
+            std::fprintf(stderr, "invalid paragraph/run index\n");
+            return 2;
+        }
+        return docx_run_edit(argv[2], pi, ri, "style", argv[5], argv[6], argv[7]);
     }
     std::fprintf(stderr, "unknown command: %.*s (use --help)\n",
                  static_cast<int>(cmd.size()), cmd.data());

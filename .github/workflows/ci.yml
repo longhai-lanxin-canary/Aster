@@ -55,6 +55,10 @@ jobs:
           ./build/tools/asterc/asterc docx-roundtrip /tmp/aster-e2e.table.docx /tmp/aster-e2e.table.rt.docx
           ./build/tools/asterc/asterc docx-set-text /tmp/aster-e2e.docx 4 "页眉局部编辑" /tmp/aster-e2e.header.docx
           ./build/tools/asterc/asterc docx-import /tmp/aster-e2e.header.docx
+          ./build/tools/asterc/asterc docx-insert-run /tmp/aster-e2e.docx 0 1 "插入 Run" /tmp/aster-e2e.ins.docx
+          ./build/tools/asterc/asterc docx-set-run-style /tmp/aster-e2e.ins.docx 0 1 fo:i true /tmp/aster-e2e.style.docx
+          ./build/tools/asterc/asterc docx-erase-run /tmp/aster-e2e.style.docx 0 0 /tmp/aster-e2e.erase.docx
+          ./build/tools/asterc/asterc docx-import /tmp/aster-e2e.erase.docx
 
   desktop-ui:
     name: Qt6 桌面外壳 (ubuntu-24.04)

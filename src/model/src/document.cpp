@@ -41,6 +41,49 @@ base::Result<void> Document::append(NodeId parent, NodeId child) {
     return {};
 }
 
+base::Result<void> Document::insert(NodeId parent, std::size_t index, NodeId child) {
+    auto* p = node(parent);
+    auto* c = node(child);
+    if (p == nullptr || c == nullptr) {
+        return base::Error::make(base::ErrorCode::NotFound, "insert: invalid node id");
+    }
+    if (p->state() != NodeState::Modelled) {
+        return base::Error::make(base::ErrorCode::PreservedOnly,
+                                 "cannot insert into a preserved node");
+    }
+    p->insert_child(index, child);
+    c->set_parent(parent);
+    return {};
+}
+
+base::Result<void> Document::erase(NodeId child) {
+    if (child == root_) {
+        return base::Error::make(base::ErrorCode::InvalidArgument, "cannot erase document root");
+    }
+    auto* c = node(child);
+    if (c == nullptr) {
+        return base::Error::make(base::ErrorCode::NotFound, "erase: invalid node id");
+    }
+    const auto parent_id = c->parent();
+    if (auto* p = node(parent_id)) {
+        if (p->state() != NodeState::Modelled) {
+            return base::Error::make(base::ErrorCode::PreservedOnly,
+                                     "cannot erase from a preserved node");
+        }
+        p->erase_child(child);
+    }
+    // 后序销毁子树，避免悬空 NodeId
+    auto erase_subtree = [&](auto&& self, NodeId id) -> void {
+        const auto* n = node(id);
+        if (n == nullptr) return;
+        const auto kids = n->children();
+        for (const auto k : kids) self(self, k);
+        nodes_.erase(id.value);
+    };
+    erase_subtree(erase_subtree, child);
+    return {};
+}
+
 Document::StateCounts Document::state_counts() const noexcept {
     StateCounts counts;
     for (const auto& [id, n] : nodes_) {
