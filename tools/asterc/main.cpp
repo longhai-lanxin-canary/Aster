@@ -49,8 +49,12 @@ void print_help() {
         "  asterc docx-insert-run <file.docx> <para-index> <run-index> <text> <out.docx>\n"
         "  asterc docx-erase-run <file.docx> <para-index> <run-index> <out.docx>\n"
         "  asterc docx-set-run-style <file.docx> <para-index> <run-index> <key> <value> <out.docx>\n"
-        "                                     结构性编辑：插入/删除 Run 或修改 Run 样式\n"
-        "                                     样式键: fo:b / fo:i / fo:u / fo:font-size / fo:font-family\n",
+        "                                     Run-level editing: insert/delete a Run or change a Run style\n"
+        "                                     Style keys: fo:b / fo:i / fo:u / fo:font-size / fo:font-family\n"
+        "  asterc docx-insert-paragraph <file.docx> <para-index> <text> <out.docx>\n"
+        "  asterc docx-erase-paragraph <file.docx> <para-index> <out.docx>\n"
+        "                                     Paragraph-level editing: insert before / delete a\n"
+        "                                     top-level Modelled paragraph\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -400,7 +404,7 @@ int docx_run_edit(std::string_view path, std::size_t para_index,
                      para_index, para.error().message.c_str());
         return 1;
     }
-    if (op != "insert") {
+    if (op != "insert" && op != "insert-paragraph" && op != "erase-paragraph") {
         const auto run = editor.run_at(para.value(), run_index);
         if (!run) {
             std::fprintf(stderr, "找不到第 %zu 个 Run: %s\n",
@@ -423,6 +427,20 @@ int docx_run_edit(std::string_view path, std::size_t para_index,
                 std::fprintf(stderr, "修改 Run 样式失败: %s\n", res.error().message.c_str());
                 return 1;
             }
+        }
+    } else if (op == "insert-paragraph") {
+        const auto inserted = editor.insert_paragraph(para_index, arg1);
+        if (!inserted) {
+            std::fprintf(stderr, "insert-paragraph failed: %s\n",
+                         inserted.error().message.c_str());
+            return 1;
+        }
+    } else if (op == "erase-paragraph") {
+        const auto erased = editor.erase_paragraph(para.value());
+        if (!erased) {
+            std::fprintf(stderr, "erase-paragraph failed: %s\n",
+                         erased.error().message.c_str());
+            return 1;
         }
     } else {
         const auto inserted = editor.insert_run(para.value(), run_index, arg1);
@@ -608,6 +626,24 @@ int main(int argc, char* argv[]) {
             return 2;
         }
         return docx_run_edit(argv[2], pi, ri, "style", argv[5], argv[6], argv[7]);
+    }
+    if (cmd == "docx-insert-paragraph") {
+        if (argc < 6) { print_help(); return 2; }
+        std::size_t pi = 0;
+        if (!parse_index(argv[3], pi)) {
+            std::fprintf(stderr, "invalid paragraph index\n");
+            return 2;
+        }
+        return docx_run_edit(argv[2], pi, 0, "insert-paragraph", argv[4], "", argv[5]);
+    }
+    if (cmd == "docx-erase-paragraph") {
+        if (argc < 5) { print_help(); return 2; }
+        std::size_t pi = 0;
+        if (!parse_index(argv[3], pi)) {
+            std::fprintf(stderr, "invalid paragraph index\n");
+            return 2;
+        }
+        return docx_run_edit(argv[2], pi, 0, "erase-paragraph", "", "", argv[4]);
     }
     std::fprintf(stderr, "unknown command: %.*s (use --help)\n",
                  static_cast<int>(cmd.size()), cmd.data());

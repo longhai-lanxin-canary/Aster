@@ -97,6 +97,25 @@ base::Result<std::string> serialize_run(const model::DocumentNode& run) {
     return out;
 }
 
+/// 序列化一个合成段落（新插入的顶层 w:p），仅含白名单内的 Run
+base::Result<std::string> serialize_paragraph_xml(const model::Document& doc,
+                                                  NodeId para_id) {
+    const auto* para = doc.node(para_id);
+    if (para == nullptr || para->kind() != NodeKind::Paragraph) {
+        return Error::make(ErrorCode::InvalidArgument, "synthetic span owner is not a paragraph");
+    }
+    std::string out = "<w:p>";
+    for (const auto child : para->children()) {
+        const auto* n = doc.node(child);
+        if (n == nullptr || n->kind() != NodeKind::Run) continue;
+        auto run = serialize_run(*n);
+        if (!run) return run.error();
+        out += run.value();
+    }
+    out += "</w:p>";
+    return out;
+}
+
 /// 深度优先前序收集 Modelled 子树中的 Run 节点
 void collect_runs(const model::Document& doc, NodeId id,
                   std::vector<NodeId>& out, bool& ok) {
@@ -426,6 +445,13 @@ base::Result<void> DocxEditor::regenerate_span(std::size_t span_index) {
         return Error::make(ErrorCode::Internal, "span index out of range");
     }
     const auto& span = result_.spans[span_index];
+    if (span.synthetic) {
+        auto xml = serialize_paragraph_xml(result_.document, span.node_id);
+        if (!xml) return xml.error();
+        const auto* raw = reinterpret_cast<const base::Byte*>(xml.value().data());
+        result_.spans[span_index].patched_bytes = ByteBuffer{raw, raw + xml.value().size()};
+        return {};
+    }
     const auto origin = result_.original_part_bytes.find(span.part_name);
     if (origin == result_.original_part_bytes.end()) {
         return Error::make(ErrorCode::CorruptData, "missing original bytes for span part");
@@ -582,6 +608,128 @@ base::Result<void> DocxEditor::erase_run(NodeId run_id) {
         (void)regenerate_span(*span_opt);
         return regen.error();
     }
+    return {};
+}
+
+namespace {
+
+/// 插入/删除合成 span 后重建 node → span 索引映射
+void rebuild_span_map(
+    const std::vector<DocumentSpan>& spans,
+    std::unordered_map<base::NodeId::value_type, std::size_t>& map) {
+    map.clear();
+    for (std::size_t i = 0; i < spans.size(); ++i) {
+        const auto& s = spans[i];
+        if (s.role == SpanRole::BodyElement && s.state == NodeState::Modelled &&
+            s.node_id.value != 0) {
+            map[s.node_id.value] = i;
+        }
+    }
+}
+
+} // namespace
+
+base::Result<NodeId> DocxEditor::insert_paragraph(std::size_t paragraph_index,
+                                                  std::string_view text) {
+    const auto before = modelled_paragraph(paragraph_index);
+    if (!before) return before.error();
+    std::optional<std::size_t> anchor;
+    for (std::size_t i = 0; i < result_.spans.size(); ++i) {
+        const auto& s = result_.spans[i];
+        if (s.role == SpanRole::BodyElement && s.state == NodeState::Modelled &&
+            s.node_id == before.value()) {
+            anchor = i;
+            break;
+        }
+    }
+    if (!anchor) {
+        return Error::make(ErrorCode::UnsupportedFormat,
+                           "target paragraph is not a top-level element (e.g. inside a table)");
+    }
+    const std::string part_name = result_.spans[*anchor].part_name;
+    const std::size_t at = result_.spans[*anchor].begin;
+    const auto parent_id = result_.document.node(before.value())->parent();
+    const auto* parent = result_.document.node(parent_id);
+    if (parent == nullptr) return Error::make(ErrorCode::NotFound, "paragraph parent missing");
+    std::size_t child_index = 0;
+    for (const auto child : parent->children()) {
+        if (child == before.value()) break;
+        ++child_index;
+    }
+
+    const auto new_para = result_.document.create_node(NodeKind::Paragraph);
+    if (!new_para) return new_para.error();
+    const auto new_run = result_.document.create_node(NodeKind::Run);
+    if (!new_run) return new_run.error();
+    (void)result_.document.node(new_run.value())->set_property("text", std::string{text});
+    (void)result_.document.append(new_para.value(), new_run.value());
+    auto inserted = result_.document.insert(parent_id, child_index, new_para.value());
+    if (!inserted) {
+        (void)result_.document.erase(new_para.value());
+        return inserted.error();
+    }
+
+    auto xml = serialize_paragraph_xml(result_.document, new_para.value());
+    if (!xml) {
+        (void)result_.document.erase(new_para.value());
+        return xml.error();
+    }
+    const auto* raw = reinterpret_cast<const base::Byte*>(xml.value().data());
+    DocumentSpan span;
+    span.role = SpanRole::BodyElement;
+    span.begin = at;
+    span.end = at;               // 零长锚点：不占用原始字节
+    span.part_name = part_name;
+    span.node_id = new_para.value();
+    span.state = NodeState::Modelled;
+    span.synthetic = true;
+    span.key = part_name + "#span-synthetic-" + std::to_string(result_.spans.size());
+    span.patched_bytes = ByteBuffer{raw, raw + xml.value().size()};
+    result_.spans.insert(result_.spans.begin() + static_cast<std::ptrdiff_t>(*anchor),
+                         std::move(span));
+    rebuild_span_map(result_.spans, node_to_span_);
+    result_.stats.span_count = result_.spans.size();
+    ++result_.stats.modelled_paragraphs;
+    ++result_.stats.modelled_runs;
+    return new_para.value();
+}
+
+base::Result<void> DocxEditor::erase_paragraph(NodeId para_id) {
+    const auto* para = result_.document.node(para_id);
+    if (para == nullptr) return Error::make(ErrorCode::NotFound, "paragraph node not found");
+    if (para->kind() != NodeKind::Paragraph) {
+        return Error::make(ErrorCode::InvalidArgument, "node is not a Paragraph");
+    }
+    std::optional<std::size_t> target;
+    for (std::size_t i = 0; i < result_.spans.size(); ++i) {
+        const auto& s = result_.spans[i];
+        if (s.role == SpanRole::BodyElement && s.state == NodeState::Modelled &&
+            s.node_id == para_id) {
+            target = i;
+            break;
+        }
+    }
+    if (!target) {
+        return Error::make(ErrorCode::UnsupportedFormat,
+                           "paragraph is not a top-level element (e.g. inside a table)");
+    }
+    std::size_t run_count = 0;
+    for (const auto child : para->children()) {
+        const auto* n = result_.document.node(child);
+        if (n != nullptr && n->kind() == NodeKind::Run) ++run_count;
+    }
+    const bool was_synthetic = result_.spans[*target].synthetic;
+    if (was_synthetic) {
+        result_.spans.erase(result_.spans.begin() + static_cast<std::ptrdiff_t>(*target));
+        --result_.stats.span_count;
+    } else {
+        result_.spans[*target].patched_bytes = ByteBuffer{};  // 原字节整段不再写回
+    }
+    auto erased = result_.document.erase(para_id);
+    if (!erased) return erased.error();
+    rebuild_span_map(result_.spans, node_to_span_);
+    --result_.stats.modelled_paragraphs;
+    result_.stats.modelled_runs -= run_count;
     return {};
 }
 

@@ -55,6 +55,13 @@ public:
     /// 删除指定 Modelled Run
     base::Result<void> erase_run(base::NodeId run_id);
 
+    /// 在第 index 个 Modelled 顶层段落之前插入一个新段落，返回新段落节点 ID
+    base::Result<base::NodeId> insert_paragraph(std::size_t paragraph_index,
+                                                std::string_view text);
+
+    /// 删除指定 Modelled 顶层段落（含其全部 Run），对应 span 写回空字节
+    base::Result<void> erase_paragraph(base::NodeId para_id);
+
     /// 修改指定 Modelled 段落的首个 Run 文本（便捷入口）
     base::Result<void> set_paragraph_text(base::NodeId para_id, std::string_view new_text);
 

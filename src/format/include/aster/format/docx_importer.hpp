@@ -36,6 +36,7 @@ struct DocumentSpan {
     base::NodeId node_id{0};             ///< 对应 UDM 节点（仅 BodyElement 有效）
     model::NodeState state{model::NodeState::Preserved};
     std::optional<base::ByteBuffer> patched_bytes;  ///< 脏 span 的局部重序列化结果
+    bool synthetic{false};           ///< 新插入的顶层元素：零长锚点，全部字节来自 patched_bytes
 };
 
 /// 导入统计：用于保真度门禁与 Fidelity Matrix 填报

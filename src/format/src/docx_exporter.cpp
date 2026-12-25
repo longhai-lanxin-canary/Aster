@@ -60,16 +60,22 @@ base::Result<base::ByteBuffer> export_docx(const DocxImportResult& imported) {
     PreserveBag updated_bag;
     for (const auto& span : imported.spans) {
         const auto* entry = imported.bag.find(span.key);
-        if (entry == nullptr) {
+        PreserveEntry updated;
+        if (entry != nullptr) {
+            updated = *entry;
+        } else if (span.synthetic) {
+            // 合成 span 没有原始字节锚点，其条目完全由补丁字节构造
+            updated.key = span.key;
+            updated.origin = "docx:" + span.part_name;
+        } else {
             return base::Error::make(base::ErrorCode::CorruptData,
                                      "missing preserve entry for span: " + span.key);
         }
-        PreserveEntry updated = *entry;
         if (span.patched_bytes.has_value()) {
             updated.raw_bytes = *span.patched_bytes;
-            updated.checksum = PreserveBag::fnv1a64(
-                base::ByteView{updated.raw_bytes.data(), updated.raw_bytes.size()});
         }
+        updated.checksum = PreserveBag::fnv1a64(
+            base::ByteView{updated.raw_bytes.data(), updated.raw_bytes.size()});
         auto added = updated_bag.add(std::move(updated));
         if (!added) return added.error();
     }

@@ -35,6 +35,8 @@ python3 tools/compatcheck/make_synthetic_sample.py /tmp/aster-e2e.docx
 ./build/tools/asterc/asterc docx-insert-run /tmp/aster-e2e.docx 0 1 "Inserted run" /tmp/aster-e2e.ins.docx
 ./build/tools/asterc/asterc docx-set-run-style /tmp/aster-e2e.ins.docx 0 1 fo:i true /tmp/aster-e2e.style.docx
 ./build/tools/asterc/asterc docx-erase-run /tmp/aster-e2e.style.docx 0 0 /tmp/aster-e2e.final.docx
+./build/tools/asterc/asterc docx-insert-paragraph /tmp/aster-e2e.docx 1 "Inserted paragraph" /tmp/aster-e2e.para.docx
+./build/tools/asterc/asterc docx-erase-paragraph /tmp/aster-e2e.docx 1 /tmp/aster-e2e.paraerase.docx
 ```
 
 Only verifies that the tooling itself is correct — **not compatibility evidence**.
@@ -69,7 +71,8 @@ or path mismatches.
 - ✅ Section properties and whole-package coverage: `w:sectPr` builds a `Section` node and resolves header/footer references via `.rels`; `docx-import` reports `Spans` / `Other parts` / `Package` coverage and returns non-zero on any incomplete coverage or unresolved reference
 - ✅ Multi-part span anchoring: referenced parts with `w:hdr` / `w:ftr` root containers produce `HeaderFooter` subtrees and spans at part-local offsets, editable individually; unreferenced or unmodellable parts remain `<name>#whole` opaque anchors. `docx-set-text` indices cover body / table cells / headers and footers in document order and verify that only parts owning dirty spans changed
 - ✅ Run-level structural editing: `docx-insert-run` / `docx-erase-run` / `docx-set-run-style` support Run insertion/deletion and `fo:b` / `fo:i` / `fo:u` / `fo:font-size` / `fo:font-family` across body, table cells, and headers/footers; idempotent edits may leave dirty parts unchanged
-- ⬜ Pending Phase 1: paragraph/table-level structural editing (adding/removing paragraphs, merging cells), baseline measurement on 100 independent third-party real docx files, and a real Word (COM automation) per-page pixel diff < 0.05% comparator
+- ✅ Paragraph-level structural editing: `docx-insert-paragraph` / `docx-erase-paragraph` use zero-length synthetic spans and empty patches respectively; inserted paragraphs stay editable/removable and only top-level paragraphs are accepted
+- ⬜ Pending Phase 1: table-level structural editing (row/cell insertion and merging), in-table paragraph editing, baseline measurement on 100 independent third-party real docx files, and a real Word (COM automation) per-page pixel diff < 0.05% comparator
 
 > Corpus source requirements are in [tests/corpus/README.md](../../tests/corpus/README.md):
 > independent third-party real documents only, never self-generated.
