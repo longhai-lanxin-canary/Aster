@@ -1,39 +1,52 @@
-# Fidelity Matrix（格式保真度矩阵）
+# Fidelity Matrix
 
-> 兼容性不靠感觉，靠数字。本矩阵公开记录每一类格式特性在 Aster 中的处理方式，随语料库回归持续更新。
+> Compatibility is measured by numbers, not impressions. This matrix publicly records how each format
+> construct is handled in Aster and is updated continuously alongside corpus regression runs.
 
-## 三态定义
+## Tri-State Definitions
 
-| 状态 | 含义 | 可编辑 | 往返行为 |
+| State | Meaning | Editable | Round-trip Behaviour |
 |---|---|---|---|
-| **Modelled** | 已建模进 UDM | ✅ | 结构化解析 → 编辑 → 结构化写出 |
-| **Preserved** | 未建模，原样字节保留 | ❌（只读） | 字节级等价写回，由 Preserve Bag 承载 |
-| **Dropped** | 确认可安全丢弃 | — | 必须在此矩阵中显式登记；**禁止静默丢弃** |
+| **Modelled** | Modelled into the UDM | ✅ | Structured parse → edit → structured write |
+| **Preserved** | Unmodelled, original bytes kept | ❌ (read-only) | Byte-identical write-back via the Preserve Bag |
+| **Dropped** | Confirmed safe to discard | — | Must be explicitly registered in this matrix; **silent drops are forbidden** |
 
-代码层约束：`NodeState::Preserved` 节点调用 `set_property()` 返回 `ErrorCode::PreservedOnly`（见 `src/model` 与 `tests/unit/model_test.cpp`）。`DocxEditor` 基于 `(xml:para-index, xml:run-index)` 复合锚点生成最小字节补丁，支持文本替换、Run 样式属性修改与 Run 插入/删除；不支持的样式键或 Preserved 节点操作返回 `UnsupportedFormat` / `PreservedOnly` 并回滚 UDM（见 `tests/unit/docx_structural_test.cpp`、`tests/unit/docx_edit_test.cpp`、`tests/unit/docx_table_test.cpp`）。
+Code-level enforcement: calling `set_property()` on a `NodeState::Preserved` node returns
+`ErrorCode::PreservedOnly` (see `src/model` and `tests/unit/model_test.cpp`). `DocxEditor` generates
+minimal byte patches using `(xml:para-index, xml:run-index)` composite anchors — supporting text
+replacement, Run style property updates, and Run insertion/deletion; unsupported style keys or
+operations on Preserved nodes return `UnsupportedFormat` / `PreservedOnly` and roll back the UDM
+(see `tests/unit/docx_structural_test.cpp`, `tests/unit/docx_edit_test.cpp`, `tests/unit/docx_table_test.cpp`).
 
-## 兼容性四层防线
+## Four Layers of Compatibility Defence
 
-1. **真实 Word（COM 自动化）**：页数一致 + 逐页像素 diff < 0.05%
-2. **LibreOffice 独立裁判**：逐行 bbox + 像素棘轮
-3. **外部语料库**：绝不自产自销，使用独立第三方真实文档集
-4. **模糊 / Schema / 单元测试**：XSD 校验、OPC 合法性、单元测试
+1. **Real Word (COM automation)**: identical page count + per-page pixel diff < 0.05%
+2. **LibreOffice as independent referee**: per-line bbox + pixel ratchet
+3. **External corpus**: never self-certifying — independent third-party real documents only
+4. **Fuzzy / Schema / unit tests**: XSD validation, OPC validity, unit tests
 
-## 特性矩阵（UDM v1 导入器实现状态）
+## Feature Matrix (UDM v1 Importer Implementation Status)
 
-「状态」列记录**当前代码路径的实际行为**，非真实语料实测比例；实测数据将在 Phase 1 的 100 份 / 500 份真实文档往返实验后填入。
+The "Status" column records the **actual behaviour of the current code path**, not measured ratios on
+real corpora; measured figures will be filled in after the Phase 1 100-document / 500-document
+round-trip experiments.
 
-| 格式 | 特性 | 状态 | 实现与备注 | 验证用例 |
+| Format | Feature | Status | Implementation & Notes | Verification |
 |---|---|---|---|---|
-| docx | 段落 / 运行 / `w:pStyle` / `w:jc` / 基础 `w:rPr` / `w:t` / `w:br` / `w:tab` | Modelled | `validate_paragraph` 白名单全通过才由 `model_paragraph` 建模，文本实体解码 | `tests/unit/docx_import_test.cpp` |
-| docx | 表格 `w:tbl` → `w:tr` → `w:tc` → `w:p`；`w:tblPr` / `w:tblGrid` / `w:trPr` / `w:tcPr` / `w:gridSpan` / `w:vMerge` | Modelled | `validate_table` 递归校验后由 `model_table` 建成 UDM 树；表格属性写入 PropertyBag；表格内段落同样可局部编辑 | `tests/unit/docx_table_test.cpp`、`make_synthetic_sample.py` |
-| docx | 节属性 `w:sectPr`：`w:pgSz` / `w:pgMar` / `w:cols` / `w:type` / `w:docGrid` / `w:pgNumType` / `w:headerReference` / `w:footerReference` | Modelled | `validate_section` 校验后由 `model_section` 建成 `Section` 节点；引用经 `.rels` 解析为实际部件名并校验存在 | `tests/unit/docx_section_test.cpp`、`make_synthetic_sample.py` |
-| docx | 嵌套表格 / `w:tblPrEx` / `w:pgBorders` / 字段 / 内容控件 / 绘图 / 批注 / 修订 | Preserved | 任一未知后代导致**整个顶层元素**降级，原始字节入 Preserve Bag，只读 | `tests/unit/docx_import_test.cpp`、`tests/unit/docx_table_test.cpp`、`tests/unit/docx_section_test.cpp`、`make_synthetic_sample.py` |
-| docx | XML 声明、命名空间、元素间空白与注释 | Preserved | 作为 Prolog / Gap / Epilog span 原样保留，保证 `document.xml` 100% 字节覆盖 | `tests/unit/docx_import_test.cpp` |
-| docx | 页眉页脚部件内容 `w:hdr` / `w:ftr` → `w:p` / `w:r` / 基础样式 | Modelled | 经 `.rels` 引用解析后生成 `HeaderFooter` 子树，按部件自身偏移建立 span；可局部编辑且只改动该部件 | `tests/unit/docx_multipart_test.cpp`、`make_synthetic_sample.py` |
-| docx | 关系 / 内容类型 / 自定义 XML / 未被引用或不可建模的部件 | Preserved | 逐部件登记为 `<part-name>#whole` 不透明锚点，整部件字节原样写回；与所有建模部件的 span 锚点合计覆盖整包 100% 解压字节 | `tests/unit/docx_section_test.cpp`、`tests/unit/docx_multipart_test.cpp`、`tests/unit/format_test.cpp` |
-| docx | 打印机私有设置 | — | **当前不丢弃**；随所在部件原样保留，未来若需丢弃须显式登记 | — |
-| xlsx | 公式 / 单元格样式 | Modelled | Phase 3 | 待补 |
-| pptx | 母版 / 形状 | Modelled | Phase 4 | 待补 |
+| docx | Paragraphs / runs / `w:pStyle` / `w:jc` / basic `w:rPr` / `w:t` / `w:br` / `w:tab` | Modelled | `validate_paragraph` whitelist must pass completely before `model_paragraph` builds the tree; XML entity decoding | `tests/unit/docx_import_test.cpp` |
+| docx | Tables `w:tbl` → `w:tr` → `w:tc` → `w:p`; `w:tblPr` / `w:tblGrid` / `w:trPr` / `w:tcPr` / `w:gridSpan` / `w:vMerge` | Modelled | `validate_table` recursively validates, then `model_table` builds the UDM tree; table properties written to PropertyBag; paragraphs inside cells are locally editable too | `tests/unit/docx_table_test.cpp`, `make_synthetic_sample.py` |
+| docx | Section properties `w:sectPr`: `w:pgSz` / `w:pgMar` / `w:cols` / `w:type` / `w:docGrid` / `w:pgNumType` / `w:headerReference` / `w:footerReference` | Modelled | `validate_section` then `model_section` builds a `Section` node; references resolved via `.rels` to real part names and checked for existence | `tests/unit/docx_section_test.cpp`, `make_synthetic_sample.py` |
+| docx | Nested tables / `w:tblPrEx` / `w:pgBorders` / fields / content controls / drawings / comments / revisions | Preserved | Any unknown descendant demotes the **entire top-level element**; original bytes enter the Preserve Bag, read-only | `tests/unit/docx_import_test.cpp`, `tests/unit/docx_table_test.cpp`, `tests/unit/docx_section_test.cpp`, `make_synthetic_sample.py` |
+| docx | XML declaration, namespaces, inter-element whitespace and comments | Preserved | Kept verbatim as Prolog / Gap / Epilog spans, guaranteeing 100% byte coverage of `document.xml` | `tests/unit/docx_import_test.cpp` |
+| docx | Header/footer part content `w:hdr` / `w:ftr` → `w:p` / `w:r` / basic styles | Modelled | Referenced parts produce a `HeaderFooter` subtree with spans at part-local offsets; locally editable, modifying only that part | `tests/unit/docx_multipart_test.cpp`, `make_synthetic_sample.py` |
+| docx | Relationships / content types / custom XML / unreferenced or unmodellable parts | Preserved | Each registered as a `<part-name>#whole` opaque anchor and written back verbatim; together with all modelled parts' spans, covers 100% of decompressed package bytes | `tests/unit/docx_section_test.cpp`, `tests/unit/docx_multipart_test.cpp`, `tests/unit/format_test.cpp` |
+| docx | Printer-private settings | — | **Currently not dropped**; kept verbatim with their containing part; future discards must be explicitly registered | — |
+| xlsx | Formulas / cell styles | Modelled | Phase 3 | TBD |
+| pptx | Masters / shapes | Modelled | Phase 4 | TBD |
 
-> **待验证声明**：目前仅用合成样例验证了代码路径的保守降级、多部件 span 锚定、整包覆盖与 clean/脏往返；`Dropped` 恒为 0，但真实语料中的建模覆盖率与字节级等价率尚未测量，需按 [tests/corpus/README.md](../../tests/corpus/README.md) 提供独立第三方真实文档后跑出报告。`docx-import` 的返回码已把各部件 span 覆盖、整包覆盖、Preserve Bag 完整性与节引用解析全部纳入门禁。
+> **Not yet validated**: only synthetic samples have been used to verify conservative demotion,
+> multi-part span anchoring, whole-package coverage, and clean/dirty round-trips. `Dropped` is always
+> 0, but modelled coverage and byte-equivalence rates on real corpora have not been measured; register
+> independent third-party real documents per [tests/corpus/README.md](../tests/corpus/README.md)
+> to generate a report. `docx-import`'s exit code enforces per-part span coverage, whole-package
+> coverage, Preserve Bag integrity, and section-reference resolution.

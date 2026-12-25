@@ -1,34 +1,39 @@
-# ADR-007：公式引擎以 Excel 行为为规范
+# ADR-007: Formula Engine Follows Excel Behaviour as its Specification
 
-- **状态**：提议（最小子集已落地并通过测试）
-- **日期**：2026-12-23
+- **Status**: Proposed (minimal subset landed and tested)
+- **Date**: 2026-12-23
 
-## 背景
+## Context
 
-数学上 `1900` 不是闰年、`"" = 0` 不成立、精度只受 IEEE 754 约束。但用户拿 Excel 文件来比对时，期望的是 Excel 的行为，而非数学上的正确性。
+Mathematically, `1900` is not a leap year, `"" = 0` does not hold, and precision is governed only by
+IEEE 754. But when users compare results against Excel files, they expect Excel's behaviour — not
+mathematical correctness.
 
-## 决策
+## Decision
 
-公式引擎以 **Excel 行为规格**为唯一正确标准，至少覆盖：
+The formula engine takes the **Excel behaviour specification** as its sole source of truth, covering at
+minimum:
 
-- **1900 日期系统**：序列号 1 = 1900-01-01，并刻意保留 1900-02-29（Lotus 1-2-3 兼容错误）
-- **15 位有效数字**：显示为 15 位，不输出误导性的 17 位浮点尾数
-- **空白三态**：`EmptyCell` / `EmptyString` / `Zero` 严格区分
-- **错误传播**：`#DIV/0!` / `#VALUE!` / `#REF!` / `#NAME?` / `#NUM!` / `#NULL!`
+- **1900 date system**: serial 1 = 1900-01-01, deliberately retaining 1900-02-29 (the Lotus 1-2-3 compatibility bug)
+- **15 significant digits**: display 15 digits, never misleading 17-digit floating-point tails
+- **Three-state blanks**: strict distinction between `EmptyCell` / `EmptyString` / `Zero`
+- **Error propagation**: `#DIV/0!` / `#VALUE!` / `#REF!` / `#NAME?` / `#NUM!` / `#NULL!`
 
-见 `src/formula` 与 `tests/unit/formula_test.cpp`（已验证 1900-02-29 与 15 位截断）。
+See `src/formula` and `tests/unit/formula_test.cpp` (1900-02-29 and 15-digit truncation already verified).
 
-## 理由
+## Rationale
 
-兼容性是产品的第一性目标。与 Excel 结果不一致，即便数学上「更对」，在真实工作中也是 bug。
+Compatibility is the product's first-priority goal. Disagreeing with Excel — even when mathematically
+"more correct" — is a bug in real-world work.
 
-## 被否决的备选
+## Rejected Alternatives
 
-| 备选 | 否决理由 |
+| Alternative | Reason for Rejection |
 |---|---|
-| 按数学语义实现 | 打开真实 xlsx 时公式结果与 Excel 不符 |
-| 复用 HyperFormula | 4.0.0 已转专有许可，3.5.0 停维，击穿全开源底线 |
+| Implement mathematical semantics | Formula results diverge from Excel when opening real xlsx files |
+| Reuse HyperFormula | 4.0.0 switched to a proprietary license; 3.5.0 is unmaintained; breaks the all-open-source requirement |
 
-## 后果
+## Consequences
 
-需要建立 Excel 行为规格表并持续维护 400 个函数的边界用例；这部分投入不可省略。
+An Excel behaviour specification suite and ongoing edge-case maintenance for 400 functions must be
+built and sustained; this investment cannot be skipped.

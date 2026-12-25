@@ -1,29 +1,36 @@
-# ADR-003：跨平台统一字体栈
+# ADR-003: Unified Cross-Platform Font Stack
 
-- **状态**：提议（接口已落地，真实后端待接）
-- **日期**：2026-12-23
+- **Status**: Proposed (interface landed, real backend pending)
+- **Date**: 2026-12-23
 
-## 背景
+## Context
 
-若 Windows 用 DirectWrite、macOS 用 CoreText、Linux 用 Pango 各自整形，同一份文档在不同平台会产生不同的字形 advance 与断行位置，导致「同一文档在 Win 是 12 页、mac 是 13 页」。对以确定性为核心卖点的离线文档套件而言，这是根本性缺陷。
+If Windows uses DirectWrite, macOS uses CoreText, and Linux uses Pango for shaping, the same document
+produces different glyph advances and line-break positions on each platform — the classic "12 pages on
+Windows, 13 on macOS" failure. For an offline document suite whose core selling point is determinism,
+this is a fundamental defect.
 
-## 决策
+## Decision
 
-三平台统一使用 **HarfBuzz（文本整形）+ ICU（BiDi / 断行 / 分词 / 格式化）+ FreeType（字形轮廓）**，封装为 `aster::font::IFontStack`（`src/font`）。不得在任何平台直接调用系统原生排版 API。
+Use **HarfBuzz (text shaping) + ICU (BiDi / line breaking / word segmentation / formatting) +
+FreeType (glyph outlines)** uniformly across all three platforms, wrapped behind
+`aster::font::IFontStack` (`src/font`). Direct calls to native platform layout APIs are forbidden on
+every platform.
 
-## 理由
+## Rationale
 
-- 同一输入在三平台得到逐位一致的字形轮廓与 advance，可通过自动化断言验证
-- 三个库均为成熟开源组件（MIT / Unicode License / FTL-GPL 双许可），许可可控
-- 屏幕、打印、PDF 三条输出管线共享同一套度量结果
+- Identical input yields bit-identical glyph outlines and advances across all three platforms, verifiable by automated assertions
+- All three libraries are mature open-source components (MIT / Unicode License / FTL-GPL dual license) with manageable licensing
+- Screen, print, and PDF pipelines share one set of metrics
 
-## 被否决的备选
+## Rejected Alternatives
 
-| 备选 | 否决理由 |
+| Alternative | Reason for Rejection |
 |---|---|
-| 各平台原生排版 API | 破坏跨平台确定性，且需维护三套排版语义 |
-| 仅靠嵌入字体文件 | 字体相同不等于整形引擎相同，断行仍会分歧 |
+| Native platform layout APIs | Breaks cross-platform determinism and requires maintaining three sets of layout semantics |
+| Embedding font files only | Identical fonts do not imply identical shaping engines; line breaks would still diverge |
 
-## 后果
+## Consequences
 
-需要自行管理字体发现、匹配、回退与嵌入（三平台各一套），但这是可控的一次性成本，且换来全局确定性。
+Font discovery, matching, fallback, and embedding must be managed for each platform (three implementations),
+but this is a bounded one-time cost in exchange for global determinism.

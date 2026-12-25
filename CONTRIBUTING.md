@@ -1,22 +1,24 @@
-# 参与贡献
+# Contributing
 
-感谢你考虑为 Aster Office 贡献代码。本项目处于**工程地基**阶段，架构边界与编码规范已经确立，欢迎从标记了 `good first issue` 的任务入手。
+Thanks for considering a contribution to Aster Office. The project is in its **foundation** stage:
+architectural boundaries and coding standards are established, and issues labelled `good first issue`
+are a good place to start.
 
-## 开发前必读
+## Read Before Developing
 
-1. [架构规划方案](docs/architecture/aster-architecture-plan.md) —— 六层架构、三项原则与关键设计决策
-2. [ADR 索引](docs/adr/README.md) —— 已定与待定决策
-3. [路线图](docs/roadmap.md) —— 出口准则制，不按日历强行推进
+1. [Architecture Plan](docs/architecture/aster-architecture-plan.md) *(Chinese archive)* — six-layer architecture, three principles, and key design decisions
+2. [ADR Index](docs/adr/README.md) — accepted and pending decisions
+3. [Roadmap](docs/roadmap.md) — exit-criteria driven, with no calendar deadlines
 
-## 硬性约束（CI 会拦截）
+## Hard Constraints (enforced by CI)
 
-- **零网络依赖**：不得引入 Qt Network、libcurl、socket 等任何网络 API；CI 在 `unshare -n` 下运行，并扫描未定义符号
-- **依赖方向单向**：上层可依赖下层，下层绝不可反向依赖上层；格式适配层仅通过 L2 纯数据接口工作
-- **统一字体栈**：排版必须使用 HarfBuzz + ICU + FreeType，不得直接调用 DirectWrite / CoreText
-- **禁止静默丢弃**：任何未建模内容必须进入 Preserve Bag，或显式登记于 Fidelity Matrix
-- **警告视为错误**：`-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Werror`
+- **Zero network dependency**: do not introduce Qt Network, libcurl, sockets, or any networking API; CI runs under `unshare -n` and scans undefined symbols
+- **Strictly downward dependencies**: upper layers may depend on lower layers, never the reverse; the format adaptation layer works only through L2 pure-data interfaces
+- **Unified font stack**: layout must use HarfBuzz + ICU + FreeType, never DirectWrite / CoreText directly
+- **No silent drops**: every unmodelled construct must enter the Preserve Bag or be explicitly listed in the Fidelity Matrix
+- **Warnings are errors**: `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Werror`
 
-## 本地构建
+## Local Build
 
 ```bash
 cmake --preset dev
@@ -26,13 +28,14 @@ ctest --preset dev
 bash tools/offline-check/check_network.sh build/dev
 ```
 
-## 提交与评审
+## Commits and Reviews
 
-- 分支命名：`feat/<模块>-<简述>` / `fix/<模块>-<简述>` / `docs/<简述>`
-- 提交信息遵循 Conventional Commits：`feat(model): ...` / `fix(formula): ...`
-- 每个 PR 必须附带：变更动机、对应 ADR 或 issue、单元测试、离线审计结果
-- 修改架构边界或引入新依赖时，先提交 ADR 提案再写代码
+- Branch naming: `feat/<module>-<summary>` / `fix/<module>-<summary>` / `docs/<summary>`
+- Commit messages follow Conventional Commits: `feat(model): ...` / `fix(formula): ...`
+- Every PR must include: motivation, the related ADR or issue, unit tests, and offline-audit results
+- When changing an architectural boundary or adding a dependency, submit an ADR proposal before writing code
 
-## 许可证
+## License
 
-核心库与格式适配层为 MPL-2.0，应用层为 Apache-2.0，文档为 CC-BY-4.0。提交即表示同意按对应许可发布你的贡献。
+Core libraries and the format adaptation layer are MPL-2.0, the application layer is Apache-2.0, and
+documentation is CC-BY-4.0. By contributing you agree to license your work under the corresponding terms.

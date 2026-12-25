@@ -1,83 +1,87 @@
-# 路线图：出口准则制
+# Roadmap: Exit-Criteria Driven
 
-> 不设工期，但**出口准则必须可度量**。每个阶段的完成 = 满足全部出口准则，而非「时间到了」。
-> 当前状态：**Phase 0 · 地基（进行中）**，仓库已具备可克隆、可构建、可测试、可离线审计的工程地基。
+> No calendar deadlines, but **exit criteria must be measurable**. A phase is complete when all its
+> exit criteria are satisfied — not when time runs out.
+> Current status: **Phase 0 · Foundation (in progress)**; the repository has a cloneable, buildable,
+> testable, offline-auditable engineering foundation.
 
 ---
 
-## Phase 0 · 地基（Foundation）
+## Phase 0 · Foundation
 
-| 交付物 | 出口准则 | 当前状态 |
+| Deliverable | Exit Criteria | Current Status |
 |---|---|---|
-| 构建系统（CMake + vcpkg/conan + CI） | 三平台 nightly 构建通过；依赖全部 vendored；`unshare -n` 中 CI 通过 | 🟡 CMake + CI 已就位，依赖 vendoring 待做 |
-| Qt 6.12 LTS 集成 + 插件化 UI 骨架 | 主窗口、菜单栏、命令总线、多文档标签可用 | 🟡 Qt 窗口骨架已就位，命令总线待做 |
-| 统一字体栈（HarfBuzz + ICU + FreeType） | 三平台同一文档，字形轮廓与 advance **逐位一致**（自动化断言） | 🟡 抽象接口就位，真实后端待接 |
-| 离线验证器 | 符号扫描脚本 + 网络命名空间 CI + 运行时断言器全部就位 | ✅ 已就位，运行时 socket 拦截待补强 |
-| IPC 框架 + 文档工作进程 | 崩溃隔离验证：故意崩溃一个工人进程，主进程存活 | ⬜ 未开始 |
-| 平台抽象层 | 文件/路径/剪贴板/打印/输入法四平台各一套实现 | ⬜ 未开始 |
+| Build system (CMake + vcpkg/conan + CI) | Nightly builds pass on all three platforms; all dependencies vendored; CI passes under `unshare -n` | 🟡 CMake + CI in place, dependency vendoring pending |
+| Qt 6.12 LTS integration + pluggable UI skeleton | Main window, menu bar, command bus, and multi-document tabs usable | 🟡 Qt window skeleton in place, command bus pending |
+| Unified font stack (HarfBuzz + ICU + FreeType) | For the same document across all three platforms, glyph outlines and advances are **bit-identical** (automated assertion) | 🟡 Abstract interface in place, real backend pending |
+| Offline verifier | Symbol scanner + network-namespace CI + runtime assertions all in place | ✅ In place; runtime socket interception to be hardened |
+| IPC framework + document worker process | Crash-isolation test: deliberately crash a worker process and verify the main process survives | ⬜ Not started |
+| Platform abstraction layer | One implementation each for file / path / clipboard / printing / IME across platforms | ⬜ Not started |
 
 ---
 
-## Phase 1 · 格式内核（Format Core）
+## Phase 1 · Format Core
 
-| 交付物 | 出口准则 |
+| Deliverable | Exit Criteria |
 |---|---|
-| OPC 容器 + 关系图 + 增量 ZIP 写出 | 1000 份真实 docx/xlsx/pptx 解包再打包，OPC 合法性 100% 通过 |
-| UDM v1（段落/行内/样式/节/表格） | UDM 覆盖 Word 80% 的常用构造 |
-| **Preserve Bag 机制** | 打开—不改—保存的 .docx，**document.xml 字节级等价率 > 95%** |
-| docx 导入器 | 语料库 500 份文档导入成功率 100%，无崩溃 |
-| docx 导出器 | 输出通过官方 XSD 校验；Word 打开 0 报错、0「修复」提示 |
-| 排版引擎 v1（Measure/Break） | 行盒与 LibreOffice 逐行 bbox 差异 < 2% 行 |
+| OPC container + relationship graph + incremental ZIP writing | 1,000 real docx/xlsx/pptx files unpacked and repacked with 100% OPC validity |
+| UDM v1 (paragraphs / inline / styles / sections / tables) | UDM covers 80% of common Word constructs |
+| **Preserve Bag mechanism** | Open — unchanged — save `.docx`: **> 95% byte-identical `document.xml`** |
+| docx importer | 100% import success on a 500-document corpus, zero crashes |
+| docx exporter | Output passes official XSD validation; Word opens with 0 errors and 0 "repair" prompts |
+| Layout engine v1 (Measure / Break) | Line-box bbox difference vs. LibreOffice < 2% of lines |
 
-> **关键风险前置**：Preserve Bag 的字节级等价假设是整个架构的命脉。建议在写第一行业务代码之前，先用 100 份真实文档证伪或证实这一假设——这是全案第一个该做的实验。
+> **Front-load the key risk**: the Preserve Bag byte-equivalence assumption is the lifeline of the
+> entire architecture. Before writing the first line of business code, falsify or confirm it with
+> 100 real documents — this is the first experiment that must be run.
 
 ---
 
-## Phase 2 · Writer 内核
+## Phase 2 · Writer Core
 
-| 交付物 | 出口准则 |
+| Deliverable | Exit Criteria |
 |---|---|
-| 分页器 + 表格布局 + 浮动框 | 页数与 Word 一致率 > 90%（已知差异集除外） |
-| EditEngine（光标/选区/撤销/IME） | 中英日韩输入三平台全通过；撤销重做 100% 可逆 |
-| 样式系统 + 样式面板 + 主题 | 样式往返无直接格式累积（归一化断言通过） |
-| 域系统（TOC/PAGE/SEQ/REF） | 域更新结果与 Word 一致 |
-| 打印管线 + PDF 导出 | 导出 PDF 与屏幕渲染逐像素一致 |
-| 修订与批注 | 修订往返（Word ↔ Aster）不丢失 |
+| Paginator + table layout + floating frames | Page-count agreement with Word > 90% (excluding the known divergence set) |
+| EditEngine (caret / selection / undo / IME) | CJK / Latin input passes on all three platforms; undo/redo 100% reversible |
+| Style system + style panel + themes | Style round-trip causes no direct-formatting accumulation (normalisation assertion passes) |
+| Field system (TOC / PAGE / SEQ / REF) | Field update results match Word |
+| Print pipeline + PDF export | Exported PDF is pixel-identical to screen rendering |
+| Revisions and comments | Revisions round-trip (Word ↔ Aster) without loss |
 
 ---
 
-## Phase 3 · Calc 内核
+## Phase 3 · Calc Core
 
-| 交付物 | 出口准则 |
+| Deliverable | Exit Criteria |
 |---|---|
-| 公式引擎 + 400 函数 | Excel 行为规格表 100% 通过；100 万单元格重算 < 3 s |
-| 网格渲染（百万行虚拟化） | 10 万行滚动 ≥ 60 fps |
-| 图表引擎（15 类） | 图表在 Writer / Impress / PDF 三处渲染一致 |
-| 条件格式 / 数据验证 / 冻结窗格 | 往返保真 |
-| xlsx 导入导出 | 与真实 Excel 双向保真（计数 + 公式结果 + 样式） |
+| Formula engine + 400 functions | 100% pass on Excel behaviour specification suite; 1M-cell full recalc < 3 s |
+| Grid rendering (million-row virtualisation) | 100k-row scrolling ≥ 60 fps |
+| Chart engine (15 types) | Charts render identically in Writer / Impress / PDF |
+| Conditional formatting / data validation / frozen panes | Round-trip fidelity |
+| xlsx import/export | Bidirectional fidelity with real Excel (counts + formula results + styles) |
 
 ---
 
-## Phase 4 · Impress 内核
+## Phase 4 · Impress Core
 
-| 交付物 | 出口准则 |
+| Deliverable | Exit Criteria |
 |---|---|
-| 幻灯片模型 + 母版/版式 | 母版继承链正确；pptx 往返保真 |
-| 形状与文本框编辑 | 对齐/吸附/分布；文本框内排版 |
-| 放映模式（Qt Quick） | 60 fps；动画时间轴正确；视频/音频可播 |
-| 演讲者视图 + 备注 | 跨屏可用 |
-| PDF / 图片导出 | 与屏幕一致 |
+| Slide model + masters / layouts | Correct master inheritance chain; pptx round-trip fidelity |
+| Shape and text-box editing | Alignment / snapping / distribution; in-text-box layout |
+| Presentation mode (Qt Quick) | 60 fps; correct animation timeline; video/audio playback |
+| Presenter view + notes | Working across displays |
+| PDF / image export | Consistent with screen rendering |
 
 ---
 
-## Phase 5 · 生态与打磨
+## Phase 5 · Ecosystem and Polish
 
-| 交付物 | 出口准则 |
+| Deliverable | Exit Criteria |
 |---|---|
-| PDF 模块（阅读/批注/表单/转换） | 导入 1000 份 PDF 不崩溃；导出保真 |
-| 插件 API + 脚本层 | 第三方插件 hello world 教程 < 30 分钟完成 |
-| 本地 AI（可选） | 摘要/改写/翻译/表格问答，离线可用，体积可控 |
-| 可选局域网协同（CRDT） | 两客户端并发编辑 1000 次无分歧 |
-| 国际化（12 语言） | UI + 拼写词典 + 日期/数字格式本地化 |
-| 无障碍（WCAG 2.1 AA 目标） | 屏幕阅读器可完整操作核心流程 |
-| 性能达标 | 全部性能基线达标，且纳入棘轮回归 |
+| PDF module (read / annotate / forms / conversion) | 1,000 PDFs imported without crash; faithful export |
+| Plugin API + scripting layer | Third-party "hello world" plugin tutorial completable in < 30 minutes |
+| Local AI (optional) | Summarisation / rewriting / translation / table Q&A, fully offline, bounded footprint |
+| Optional LAN collaboration (CRDT) | Two clients editing concurrently 1,000 times with zero divergence |
+| Internationalisation (12 languages) | UI + spelling dictionaries + date/number formatting localised |
+| Accessibility (WCAG 2.1 AA target) | Screen reader can complete all core flows |
+| Performance targets | All performance baselines met and guarded by CI ratchet regression |

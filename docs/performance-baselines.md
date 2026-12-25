@@ -1,22 +1,24 @@
-# 性能基线（待验证目标值）
+# Performance Baselines (Target Values, Not Yet Measured)
 
-> 以下数值为**工程目标值，非实测结果**。Phase 5 达标后纳入 CI 棘轮回归：指标只允许收紧，任何退化必须在 PR 中说明并获得显式批准。
+> The figures below are **engineering targets, not measured results**. Once Phase 5 meets them,
+> they enter the CI ratchet: metrics may only tighten, and any regression must be explained and
+> explicitly approved in a PR.
 
-| 场景 | 目标 | 测量环境 |
+| Scenario | Target | Measurement Environment |
 |---|---|---|
-| 冷启动到可输入 | < 1.5 s | Win11 + 8 核 + 16 GB |
-| 打开 50 MB / 5 万字 docx | < 2.0 s | 同上 |
-| 首次可视页分页完成 | < 0.8 s | 同上 |
-| 滚动 | 60 fps，掉帧 < 5% | 同上 |
-| 输入延迟 | p50 < 16 ms / p99 < 50 ms | 同上 |
-| 保存 20 MB docx | < 1.5 s | 同上 |
-| 100 万单元格全量重算 | < 3.0 s | 16 核 |
-| 10 万行表格滚动 | ≥ 60 fps | 同上 |
-| 空闲内存（1 个文档） | < 250 MB | 同上 |
-| 空闲内存（5 个文档） | < 600 MB | 同上 |
+| Cold start to editable | < 1.5 s | Win11 + 8 cores + 16 GB |
+| Open a 50 MB / 50k-word docx | < 2.0 s | Same |
+| First visible page laid out | < 0.8 s | Same |
+| Scrolling | 60 fps, dropped frames < 5% | Same |
+| Input latency | p50 < 16 ms / p99 < 50 ms | Same |
+| Save a 20 MB docx | < 1.5 s | Same |
+| Full recalc of 1M cells | < 3.0 s | 16 cores |
+| Scrolling 100k table rows | ≥ 60 fps | Same |
+| Idle memory (1 document) | < 250 MB | Same |
+| Idle memory (5 documents) | < 600 MB | Same |
 
-## 棘轮机制
+## Ratchet Mechanism
 
-- 每个版本的基准测试结果写入 `tests/perf/`，作为下一版本的下界
-- 任何指标退化都会令 CI 失败，除非附带显式批准的 ADR/issue 说明
-- 性能测量必须在离线环境（`unshare -n`）下进行，避免后台网络干扰
+- Benchmark results for each release are written to `tests/perf/` as the lower bound for the next release
+- Any metric regression fails CI unless accompanied by an explicitly approved ADR/issue explanation
+- Performance measurements must run offline (`unshare -n`) to avoid background network interference

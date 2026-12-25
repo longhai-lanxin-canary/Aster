@@ -1,39 +1,48 @@
-# ADR-005：Preserve Bag 三态保真机制
+# ADR-005: Preserve Bag Tri-State Fidelity Mechanism
 
-- **状态**：提议（Phase 1 首个待证伪假设）
-- **日期**：2026-12-23
-- **关联**：ADR-002（UDM）、ADR-011（兼容性验证）
+- **Status**: Proposed (first hypothesis to falsify in Phase 1)
+- **Date**: 2026-12-23
+- **Related**: ADR-002 (UDM), ADR-011 (compatibility validation)
 
-## 背景
+## Context
 
-Office 格式的复杂度远超任何团队能完整建模的范围。OOXML 包含大量合法但鲜见的构造、厂商扩展、自定义 XML 与历史兼容属性。若解析器只保留「看得懂」的部分，用户打开—不改—保存一份 Word 文档就会静默丢失内容，这对离线办公套件是不可接受的。
+Office formats are far more complex than any team can fully model. OOXML contains a vast number of
+valid but rare constructs, vendor extensions, custom XML, and legacy compatibility attributes. If a
+parser keeps only what it understands, a user opening — without editing — and saving a Word document
+silently loses content, which is unacceptable for an offline office suite.
 
-## 决策
+## Decision
 
-引入 **Preserve Bag** 与三态节点模型：
+Introduce the **Preserve Bag** and a tri-state node model:
 
-1. **Modelled**：能被 UDM 精确建模的片段 → 结构化解析、可编辑、结构化写出
-2. **Preserved**：不能建模的片段 → 保留原始字节与其在 UDM 树中的锚点，只读不可编辑，写出时原样字节回填
-3. **Dropped**：确认可安全丢弃 → 必须在 Fidelity Matrix 显式登记，代码层禁止静默丢弃
+1. **Modelled**: constructs accurately representable in the UDM → structured parse, editable, structured write
+2. **Preserved**: constructs that cannot be modelled → original bytes plus their anchor in the UDM tree,
+   read-only, written back verbatim
+3. **Dropped**: confirmed safe to discard → must be explicitly registered in the Fidelity Matrix;
+   silent drops are forbidden in code
 
-代码层体现：`NodeState::Preserved` 节点调用 `set_property()` 返回 `ErrorCode::PreservedOnly`（`src/model`）。
+Code-level enforcement: calling `set_property()` on a `NodeState::Preserved` node returns
+`ErrorCode::PreservedOnly` (`src/model`).
 
-## 理由
+## Rationale
 
-- 把「兼容性」从「穷举所有格式特性」转化为「可度量的字节级保真率」
-- 让能力边界对用户与评审者完全透明（Fidelity Matrix 公开）
-- 未建模片段不阻塞产品发布：先保真，再逐个提升为 Modelled
+- Converts "compatibility" from "enumerate every format feature" into a **measurable byte-fidelity rate**
+- Makes the capability boundary fully transparent to users and reviewers (public Fidelity Matrix)
+- Unmodelled constructs do not block release: preserve first, then promote to Modelled incrementally
 
-## 被否决的备选
+## Rejected Alternatives
 
-| 备选 | 否决理由 |
+| Alternative | Reason for Rejection |
 |---|---|
-| 全量建模 OOXML | 工程量无上界，且第三方扩展无法穷举 |
-| 只保留可建模部分 | 静默数据丢失，违反离线文档的可信底线 |
-| 直接存储整份原文件 + 差异 | 编辑后无法可靠重放差异，且无法跨应用协作 |
+| Model all of OOXML | Unbounded engineering effort; third-party extensions cannot be enumerated |
+| Keep only modellable parts | Silent data loss, violating the trust baseline of an offline document tool |
+| Store the entire original file plus a delta | Deltas cannot be reliably replayed after editing, and cross-application collaboration breaks |
 
-## 后果与风险
+## Consequences and Risks
 
-**最大风险**：这是全案最关键的未验证技术假设。若「打开—不改—保存」的 `document.xml` 字节级等价率无法达到 > 95%，整个架构需重画。
+**Biggest risk**: this is the most critical unverified technical assumption in the whole project. If
+open — unchanged — save cannot achieve > 95% byte-identical `document.xml`, the entire architecture
+must be redrawn.
 
-**缓解**：在写第一行业务代码之前，先用 100 份真实文档做往返实验，证伪或证实该假设。见 [docs/roadmap.md](../roadmap.md) Phase 1。
+**Mitigation**: before writing the first line of business code, run round-trip experiments on 100 real
+documents to falsify or confirm the assumption. See [docs/roadmap.md](../roadmap.md), Phase 1.

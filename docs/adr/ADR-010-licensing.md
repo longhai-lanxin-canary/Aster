@@ -1,30 +1,34 @@
-# ADR-010：分层开源许可策略
+# ADR-010: Layered Open-Source Licensing Strategy
 
-- **状态**：提议（已随仓库初始化落地）
-- **日期**：2026-12-23
+- **Status**: Proposed (landed with repository initialisation)
+- **Date**: 2026-12-23
 
-## 背景
+## Context
 
-项目走「核心全开源 + 增值服务」路线，需要同时满足三点：改进能回流社区、允许被商业产品合法嵌入、不因单一许可证阻断生态合作。
+The project follows an "open-source core + value-added services" route and must satisfy three goals
+simultaneously: improvements flow back to the community, legitimate embedding in commercial products
+is allowed, and a single license does not block ecosystem partnerships.
 
-## 决策
+## Decision
 
-| 部分 | 许可 | 理由 |
+| Component | License | Rationale |
 |---|---|---|
-| 核心库 `libaster` 与格式适配层 | **MPL-2.0** | 文件级 copyleft：改进必须回流，但不污染使用者的闭源产品；比 LGPL 更简单，比 GPL 更易商用 |
-| 应用层（Shell / Writer / Calc / Impress UI） | **Apache-2.0** | 最大化被集成与二次分发 |
-| 文档 / 兼容矩阵 | **CC-BY-4.0** | 语料与矩阵需可被任何人用于验证 |
-| 测试数据 / 语料 | **MIT** | 便于第三方直接复用 |
+| Core library `libaster` and format adaptation layer | **MPL-2.0** | File-level copyleft: improvements must flow back without infecting users' closed-source products; simpler than LGPL and easier to commercialise than GPL |
+| Application layer (Shell / Writer / Calc / Impress UI) | **Apache-2.0** | Maximises integration and redistribution |
+| Documentation / Fidelity Matrix | **CC-BY-4.0** | Corpus and matrix can be used by anyone for verification |
+| Test data / corpus | **MIT** | Easy for third parties to reuse directly |
 
-## 被否决的备选
+## Rejected Alternatives
 
-| 备选 | 否决理由 |
+| Alternative | Reason for Rejection |
 |---|---|
-| GPLv3 / AGPLv3 | 传染性过强，阻碍引擎嵌入目标（P3）与商业集成 |
-| 全 MIT | 允许改进闭源化，与「核心开源」的长期目标不符 |
-| 双轨（开源 + 商业授权） | 治理与法务成本高，早期阶段收益不明确 |
+| GPLv3 / AGPLv3 | Too viral, obstructs embeddability (P3) and commercial integration |
+| All MIT | Allows improvements to be closed, conflicting with the long-term open-core goal |
+| Dual-track (open source + commercial licence) | High governance and legal cost with unclear early-stage benefit |
 
-## 合规提醒
+## Compliance Notes
 
-- 第三方依赖必须逐一核对许可证，尤其避开 Aspose / Spire 等商业库，以及许可变更风险组件（如 HyperFormula 4.0.0 已转专有）
-- 若要进入信创 / 政企采购清单，需额外考虑国产 OS 适配认证，这属于生态工作而非许可问题
+- Every third-party dependency must be checked individually; avoid commercial libraries such as
+  Aspose / Spire and components with license-change risk (e.g. HyperFormula 4.0.0 turned proprietary)
+- Entry into domestic-government / enterprise procurement lists additionally requires domestic OS
+  compatibility certification — an ecosystem task rather than a licensing issue

@@ -1,29 +1,32 @@
-# 安全策略
+# Security Policy
 
-## 支持版本
+## Supported Versions
 
-当前处于 0.1.x 工程地基阶段，仅 `main` 分支接受安全修复。
+The project is at the 0.1.x foundation stage; security fixes are accepted on the `main` branch only.
 
-## 报告漏洞
+## Reporting a Vulnerability
 
-**请勿通过公开 issue 报告安全漏洞。** 请通过 GitHub 的「Report a vulnerability」（Private vulnerability reporting）提交，或联系仓库维护者获取私有沟通渠道。
+**Do not report security vulnerabilities through public issues.** Use GitHub's "Report a vulnerability"
+(Private vulnerability reporting) feature, or contact the repository maintainers for a private channel.
 
-报告时请尽量提供：
+Please include, where possible:
 
-- 受影响模块与版本
-- 复现步骤或最小测试用例
-- 潜在影响（崩溃、越界写入、保真性破坏、离线约束失效等）
+- Affected module and version
+- Reproduction steps or a minimal test case
+- Potential impact (crash, out-of-bounds write, fidelity break, offline-constraint violation, etc.)
 
-## 离线约束作为安全边界
+## Offline Constraints as a Security Boundary
 
-Aster 的核心承诺是**断网可完整使用**。任何可能被利用来外发数据的路径都视为安全缺陷，包括：
+Aster's core promise is **full functionality without network access**. Any path that could be abused
+to exfiltrate data is treated as a security defect, including:
 
-- 链接期引入网络符号
-- 文档解析过程中触发外部资源拉取（远程图片、外部样式表、字体 URL、超链接预取）
-- 遥测、崩溃上报或自动更新检查
+- Linking network symbols at build time
+- Triggering external resource fetches during document parsing (remote images, external stylesheets,
+  font URLs, hyperlink prefetching)
+- Telemetry, crash reporting, or automatic update checks
 
-CI 的 `offline-audit` 工作流是必过门禁；发现绕过将立即阻断合并。
+The CI `offline-audit` workflow is a required gate; any bypass blocks merge immediately.
 
-## 响应时间
+## Response Time
 
-安全报告将在 7 个工作日内确认，修复优先级高于一切功能开发。
+Security reports are acknowledged within 7 business days, and fixes take priority over all feature work.
