@@ -1,57 +1,64 @@
-# ADR-014: Three-Tier Local Transport Ladder (Bluetooth / Wi-Fi Direct / Same-LAN)
+# ADR-014: Unified Two-Tier Local Transport Baseline (Bluetooth + Same-LAN)
 
-- **Status**: Proposed
+- **Status**: Proposed (revised 2026-12-27 to enforce cross-platform uniformity)
 - **Date**: 2026-12-27
 
 ## Context
 
-The requirement is to sync documents and preferences via Bluetooth and Wi-Fi Direct. Verified 2026 platform capabilities show that neither technology is universally available to a cross-platform desktop application:
+The requirement is to synchronise documents and preferences between desktop devices over Bluetooth and local Wi-Fi, with **all three desktop platforms unified** — identical flows, protocol, capabilities, and release gates on Windows, macOS, and Linux.
 
-| Capability | Windows | macOS | Linux |
-|---|---|---|---|
-| Bluetooth Classic / BLE Central | ✅ | ✅ | ✅ |
-| BLE Peripheral | ❌ (Qt does not support it) | ✅ | ✅ |
-| Wi-Fi Direct (802.11 P2P) | ⚠️ WinRT `Windows.Devices.WiFiDirect`, requires C++/WinRT + `WfdsSvc` + WFD driver + `wiFiDirect` capability | ❌ **No third-party API** (restricted to AirDrop / AirPrint) | ✅ NetworkManager / `wpa_supplicant` D-Bus |
-| Same-LAN mDNS + TLS 1.3 | ✅ | ✅ | ✅ |
+Verified 2026 platform capabilities:
 
-`WlanAPI.h` on Windows does not expose P2P discovery or GO Negotiation. Making Wi-Fi Direct mandatory would leave macOS and many Windows machines permanently unable to sync.
+| Capability | Windows | macOS | Linux | Shared by all? |
+|---|---|---|---|---|
+| Bluetooth Classic (RFCOMM) via Qt Bluetooth | ✅ | ✅ | ✅ (BlueZ 5.x) | **Yes** |
+| BLE Central via Qt Bluetooth | ✅ | ✅ | ✅ | Yes |
+| BLE Peripheral via Qt Bluetooth | ❌ Qt unsupported | ✅ | ✅ | No |
+| Wi-Fi Direct P2P third-party API | ⚠️ WinRT `Windows.Devices.WiFiDirect` + `WfdsSvc` + WFD driver + `wiFiDirect` capability | ❌ **No third-party API** (AirDrop/AirPrint only; Bluetooth+Wi-Fi hybrid is Apple-ecosystem-only) | ✅ NetworkManager / `wpa_supplicant` D-Bus | No |
+| Same-LAN mDNS/DNS-SD + TLS 1.3 | ✅ | ✅ | ✅ | **Yes** |
+
+`WlanAPI.h` does not expose P2P discovery or GO Negotiation on Windows. Any baseline that includes Wi-Fi Direct or BLE Peripheral necessarily creates a platform-specific feature split, violating the unification constraint.
 
 ## Decision
 
-Adopt a **three-tier transport ladder** with a universal baseline:
+**The unified baseline has exactly two transports, both using the same protocol on all three platforms:**
 
-1. **Bluetooth (Classic RFCOMM or BLE)** — discovery, out-of-band pairing bootstrap (Noise `IKpsk2` + numeric comparison + fingerprint), and small preference payloads. Never the default bulk channel.
-2. **Wi-Fi Direct P2P** — opportunistic high-throughput channel for CAS document chunks when both peers and their OS expose it (Linux NetworkManager D-Bus, Windows WinRT).
-3. **Same-LAN direct (mDNS/DNS-SD + TLS 1.3 with pinned device certificates)** — the **guaranteed, universally available bulk baseline** on all three desktop platforms.
+1. **Bluetooth Classic RFCOMM** — discovery, out-of-band pairing bootstrap (Noise `IKpsk2` + numeric comparison + fingerprint), and small preference payloads. Avoid BLE Peripheral so Windows is never a second-class platform.
+2. **Same-LAN direct (mDNS/DNS-SD + TLS 1.3 with pinned device certificates)** — **all document CAS chunks**, identical on Windows, macOS, and Linux.
 
-Selection rules:
-- Bluetooth discovers and authenticates; bulk transfer upgrades to Wi-Fi Direct if available, otherwise to same-LAN direct.
-- If neither bulk path is available, preferences still sync over Bluetooth; document chunks are deferred with an explicit UI message.
-- Transport choice is surfaced in the UI and must reflect the actual link (never label same-LAN TCP as "Wi-Fi Direct").
-- A security failure aborts the session without downgrade; only capability absence triggers a fallback.
+**Routerless direct sync without platform divergence**: when no shared LAN exists, all three platforms show the same user guide to enable a temporary hotspot (Windows Mobile Hotspot / macOS Internet Sharing / Linux `nmcli dev wifi hotspot` / phone hotspot). The transport layer is agnostic to whether the LAN originates from a router or a hotspot, so no platform-specific code path or UI state is introduced. Bluetooth pairing state is retained while waiting.
+
+**Uniformity contract**:
+- U1: one wire protocol, one chunk format, one Noise/TLS profile, one conflict rule; no `#ifdef` branches in protocol encoding
+- U2: one UI flow and identical capability set on all platforms
+- U3: no platform-exclusive API in the baseline
+- U4: all six platform pairs (Win↔Win, Win↔macOS, Win↔Linux, mac↔mac, mac↔Linux, Linux↔Linux) pass the same S0–S5 exit criteria before release
+
+**Wi-Fi Direct is an optional post-baseline accelerator (S6)** behind the same `ILinkTransport` interface on Linux and capable Windows. It must use the identical protocol, fall back transparently to the baseline, and never introduce a UI state or capability unavailable on macOS. It is excluded from the unified release gate.
 
 ## Rationale
 
-- Honest cross-platform coverage: macOS is a first-class target in Aster's architecture, and this is the only design that works there.
-- Bluetooth's low bandwidth (~2.1 Mbps Classic, 1–3 Mbps BLE) makes it suitable for discovery and preference sync, not multi-megabyte office documents.
-- Wi-Fi Direct provides routerless high throughput where supported, satisfying the user's intent without becoming a hard dependency.
-- All bulk links carry TLS 1.3 / Noise encryption with pinned identity keys; the link technology is never trusted for confidentiality.
+- Achieves genuine cross-desktop unification: the only transports in the release contract are ones all three OSes support natively through Qt + standard local networking.
+- Delivers routerless high-speed sync through a user-provided hotspot rather than a platform-fragmented P2P API — identical UX and identical bandwidth characteristics everywhere.
+- Bluetooth's ~2.1 Mbps is appropriate for discovery and preference sync, not multi-megabyte office documents; same-LAN Wi-Fi provides full local throughput.
+- All bulk links carry TLS 1.3 with pinned identity keys; no link technology is trusted for confidentiality.
 
 ## Rejected Alternatives
 
 | Alternative | Reason for Rejection |
 |---|---|
-| Wi-Fi Direct only | Broken on macOS; driver-dependent on Windows |
-| Bluetooth only | Too slow for real document libraries (a single 10 MiB docx takes minutes) |
-| USB cable / local AP only | Either requires extra hardware or hijacks the user's Wi-Fi interface |
-| Ad-hoc Wi-Fi without mDNS baseline | Unreliable on Windows/macOS and provides no universal fallback |
+| Wi-Fi Direct as a baseline tier | Broken on macOS; driver-dependent on Windows; violates unification |
+| BLE Peripheral as baseline | Qt does not support it on Windows |
+| Bluetooth only | Too slow for real document libraries |
+| Separate per-OS sync protocols / UI flows | Explicitly forbidden by the unification constraint |
+| macOS MultipeerConnectivity | Apple-ecosystem only; unavailable on Windows/Linux |
 
 ## Consequences
 
-- `aster-sync` needs three transport adapters behind a single `ILinkTransport` interface and a capability-negotiation step.
-- macOS ships with Bluetooth + same-LAN only; Linux and capable Windows machines gain the Wi-Fi Direct accelerator.
-- Windows adapter requires C++/WinRT and runtime detection of `WfdsSvc` + WFD driver support; the core CMake build must not require WinRT when the adapter is absent.
-- CI can test the transport state machine with mock adapters; real Wi-Fi Direct / Bluetooth interoperability requires physical device matrix testing (not automatable in CI).
+- `aster-sync` needs two baseline transport adapters (Bluetooth Classic, same-LAN) plus a shared `ILinkTransport` contract; platform code is confined to OS adapters below that interface.
+- S4 delivers one identical hotspot / shared-LAN setup guide across all three platforms, with localised text only.
+- Six-pair hardware acceptance matrix is a release gate; CI can test the state machine with mock adapters, but real Bluetooth/Wi-Fi interoperability requires physical device testing.
+- Windows Wi-Fi Direct adapter (S6) must not require WinRT when the optional accelerator is disabled.
 
 ## Current Implementation Status
 
