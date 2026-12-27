@@ -405,6 +405,82 @@ base::Result<void> collect_cell_property_patches(std::string_view sv,
     return {};
 }
 
+/// 单元格内段落结构补丁（增删 w:p），返回是否发生了段落结构变更
+base::Result<bool> collect_cell_paragraph_patches(const XmlScanResult& scan,
+                                                  const XmlElementSpan& tc,
+                                                  const model::Document& doc,
+                                                  NodeId cell_id,
+                                                  const std::vector<XmlElementSpan>& span_paras,
+                                                  std::vector<BytePatch>& patches) {
+    const auto* cell = doc.node(cell_id);
+    if (cell == nullptr) return Error::make(ErrorCode::NotFound, "cell node missing");
+    std::vector<XmlElementSpan> xml_paras;
+    for (const auto& c : xml_direct_children(scan, tc)) {
+        if (c.name == "w:p") xml_paras.push_back(c);
+    }
+    std::map<std::size_t, std::size_t> para_index_to_xml;
+    for (std::size_t j = 0; j < xml_paras.size(); ++j) {
+        for (std::size_t pi = 0; pi < span_paras.size(); ++pi) {
+            if (span_paras[pi].begin == xml_paras[j].begin) {
+                para_index_to_xml[pi] = j;
+                break;
+            }
+        }
+    }
+    std::vector<NodeId> udm_paras;
+    std::map<std::size_t, NodeId> anchored_paras;
+    for (const auto pid : cell->children()) {
+        const auto* p = doc.node(pid);
+        if (p == nullptr || p->kind() != NodeKind::Paragraph ||
+            p->state() != NodeState::Modelled) continue;
+        udm_paras.push_back(pid);
+        const auto* idx = p->properties().get_as<std::int64_t>("xml:para-index");
+        if (idx == nullptr || *idx < 0) continue;
+        const auto pi = static_cast<std::size_t>(*idx);
+        if (para_index_to_xml.find(pi) == para_index_to_xml.end()) continue;
+        if (anchored_paras.find(pi) != anchored_paras.end()) continue;
+        anchored_paras[pi] = pid;
+    }
+    const bool changed = anchored_paras.size() != xml_paras.size() ||
+                         anchored_paras.size() != udm_paras.size();
+    std::size_t content_start = tc.open_tag_end;
+    for (const auto& c : xml_direct_children(scan, tc)) {
+        if (c.name == "w:tcPr") content_start = c.end;
+    }
+    std::size_t last_kept_end = content_start;
+    for (const auto pid : udm_paras) {
+        const auto* p = doc.node(pid);
+        const auto* idx = p->properties().get_as<std::int64_t>("xml:para-index");
+        std::size_t pi = 0;
+        bool anchored = false;
+        if (idx != nullptr && *idx >= 0) {
+            pi = static_cast<std::size_t>(*idx);
+            if (para_index_to_xml.find(pi) != para_index_to_xml.end() &&
+                anchored_paras.find(pi) != anchored_paras.end() &&
+                anchored_paras[pi] == pid) {
+                anchored = true;
+            }
+        }
+        if (!anchored) {
+            auto serialized = serialize_paragraph_xml(doc, pid);
+            if (!serialized) return serialized.error();
+            patches.push_back(BytePatch{PatchKind::Insert, last_kept_end, last_kept_end,
+                                        serialized.value()});
+        } else {
+            last_kept_end = xml_paras[para_index_to_xml[pi]].end;
+        }
+    }
+    for (std::size_t pi = 0; pi < para_index_to_xml.size(); ++pi) {
+        const auto it = para_index_to_xml.find(pi);
+        if (it == para_index_to_xml.end()) continue;
+        if (anchored_paras.find(pi) == anchored_paras.end()) {
+            const auto& p = xml_paras[it->second];
+            patches.push_back(BytePatch{PatchKind::Delete, p.begin, p.end, ""});
+        }
+    }
+    return changed;
+}
+
 /// 生成表格结构补丁（行/单元格增删与 w:tcPr 属性），返回是否发生了结构变更
 base::Result<bool> collect_table_structural_patches(std::string_view sv,
                                                     const XmlScanResult& scan,
@@ -416,8 +492,10 @@ base::Result<bool> collect_table_structural_patches(std::string_view sv,
         return Error::make(ErrorCode::InvalidArgument, "span owner is not a Table");
     }
     std::vector<XmlElementSpan> xml_rows;
+    std::vector<XmlElementSpan> span_paras;
     for (const auto& e : scan.elements) {
         if (e.name == "w:tr") xml_rows.push_back(e);
+        if (e.name == "w:p") span_paras.push_back(e);
     }
     std::vector<NodeId> udm_rows;
     std::map<std::int64_t, NodeId> anchored_rows;
@@ -503,6 +581,10 @@ base::Result<bool> collect_table_structural_patches(std::string_view sv,
             const auto& xc = xml_cells[static_cast<std::size_t>(*ci)];
             auto pr = collect_cell_property_patches(sv, scan, xc, *cell, patches);
             if (!pr) return pr.error();
+            auto paras_changed = collect_cell_paragraph_patches(
+                scan, xc, doc, cid, span_paras, patches);
+            if (!paras_changed) return paras_changed.error();
+            if (paras_changed.value()) structural = true;
             last_kept_cell_end = xc.end;
         }
         for (std::size_t xi = 0; xi < xml_cells.size(); ++xi) {
@@ -597,16 +679,26 @@ base::Result<ByteBuffer> patch_modelled_span(const DocumentSpan& span,
         if (!structural) return structural.error();
         structural_changed = structural.value();
     }
+    std::vector<std::pair<std::size_t, std::size_t>> deleted_ranges;
+    if (structural_changed) {
+        for (const auto& p : patches) {
+            if (p.kind == PatchKind::Delete) deleted_ranges.emplace_back(p.begin, p.end);
+        }
+    }
+    auto inside_deleted = [&](std::size_t at) {
+        return std::any_of(deleted_ranges.begin(), deleted_ranges.end(),
+                           [at](const auto& r) { return at >= r.first && at < r.second; });
+    };
     for (std::size_t xi = 0; xi < n; ++xi) {
+        const auto& xr = xml_runs.value()[xi];
+        if (structural_changed && inside_deleted(xr.el.begin)) continue;
         if (!xml_to_udm[xi].has_value()) {
             if (!structural_changed) {
-                const auto& r = xml_runs.value()[xi].el;
-                patches.push_back(BytePatch{PatchKind::Delete, r.begin, r.end, ""});
+                patches.push_back(BytePatch{PatchKind::Delete, xr.el.begin, xr.el.end, ""});
             }
         } else {
-            auto pr = collect_run_patches(
-                sv, xml_runs.value()[xi],
-                *doc.node(udm_runs[xml_to_udm[xi].value()]), patches);
+            auto pr = collect_run_patches(sv, xr, *doc.node(udm_runs[xml_to_udm[xi].value()]),
+                                          patches);
             if (!pr) return pr.error();
         }
     }
@@ -1165,6 +1257,69 @@ base::Result<void> DocxEditor::set_cell_property(NodeId cell_id, std::string_vie
         (void)regenerate_span(*span_opt);
         return regen.error();
     }
+    return {};
+}
+
+base::Result<NodeId> DocxEditor::insert_paragraph_in_cell(NodeId cell_id,
+                                                          std::size_t paragraph_index,
+                                                          std::string_view text) {
+    const auto* cell = result_.document.node(cell_id);
+    if (cell == nullptr) return Error::make(ErrorCode::NotFound, "cell node not found");
+    if (cell->kind() != NodeKind::TableCell || cell->state() != NodeState::Modelled) {
+        return Error::make(ErrorCode::PreservedOnly, "cell is not modelled");
+    }
+    const auto span_opt = find_span_owner(result_.document, cell_id, node_to_span_);
+    if (!span_opt) return Error::make(ErrorCode::PreservedOnly, "cell has no modellable span");
+    if (paragraph_index > cell->children().size()) {
+        return Error::make(ErrorCode::NotFound, "paragraph index out of range");
+    }
+    const auto new_para = result_.document.create_node(NodeKind::Paragraph);
+    if (!new_para) return new_para.error();
+    const auto new_run = result_.document.create_node(NodeKind::Run);
+    if (!new_run) { (void)result_.document.erase(new_para.value()); return new_run.error(); }
+    (void)result_.document.node(new_run.value())->set_property("text", std::string{text});
+    (void)result_.document.append(new_para.value(), new_run.value());
+    auto inserted = result_.document.insert(cell_id, paragraph_index, new_para.value());
+    if (!inserted) {
+        (void)result_.document.erase(new_para.value());
+        return inserted.error();
+    }
+    const auto regen = regenerate_span(*span_opt);
+    if (!regen) {
+        (void)result_.document.erase(new_para.value());
+        (void)regenerate_span(*span_opt);
+        return regen.error();
+    }
+    ++result_.stats.modelled_paragraphs;
+    ++result_.stats.modelled_runs;
+    return new_para.value();
+}
+
+base::Result<void> DocxEditor::erase_paragraph_in_cell(NodeId para_id) {
+    const auto* para = result_.document.node(para_id);
+    if (para == nullptr) return Error::make(ErrorCode::NotFound, "paragraph node not found");
+    const auto parent_id = para->parent();
+    const auto* parent = result_.document.node(parent_id);
+    if (parent == nullptr || parent->kind() != NodeKind::TableCell ||
+        parent->state() != NodeState::Modelled) {
+        return Error::make(ErrorCode::PreservedOnly, "paragraph is not in a modelled cell");
+    }
+    std::size_t paragraphs = 0;
+    for (const auto child : parent->children()) {
+        const auto* n = result_.document.node(child);
+        if (n != nullptr && n->kind() == NodeKind::Paragraph) ++paragraphs;
+    }
+    if (paragraphs <= 1) {
+        return Error::make(ErrorCode::UnsupportedFormat,
+                           "a table cell must retain at least one paragraph");
+    }
+    const auto span_opt = find_span_owner(result_.document, para_id, node_to_span_);
+    if (!span_opt) return Error::make(ErrorCode::PreservedOnly, "paragraph has no modellable span");
+    auto erased = result_.document.erase(para_id);
+    if (!erased) return erased.error();
+    const auto regen = regenerate_span(*span_opt);
+    if (!regen) { (void)regenerate_span(*span_opt); return regen.error(); }
+    --result_.stats.modelled_paragraphs;
     return {};
 }
 

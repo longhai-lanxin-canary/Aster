@@ -82,6 +82,12 @@ public:
     /// 修改单元格属性（table:column-span / table:row-merge / fo:width）
     base::Result<void> set_cell_property(base::NodeId cell_id, std::string_view key,
                                          model::PropertyValue value);
+    /// 在单元格内第 paragraph_index 个段落之前插入段落
+    base::Result<base::NodeId> insert_paragraph_in_cell(base::NodeId cell_id,
+                                                        std::size_t paragraph_index,
+                                                        std::string_view text);
+    /// 删除单元格内段落（至少保留一个段落以符合 OOXML 规范）
+    base::Result<void> erase_paragraph_in_cell(base::NodeId para_id);
 
     /// 修改指定 Modelled 段落的首个 Run 文本（便捷入口）
     base::Result<void> set_paragraph_text(base::NodeId para_id, std::string_view new_text);

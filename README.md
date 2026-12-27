@@ -11,8 +11,8 @@ Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shel
 > are modelled into the UDM via whitelists. Every edit is mapped to a minimal byte patch using
 > `(para-index, run-index)` composite anchors — text replacement, Run style changes, Run insertion/deletion,
 > top-level paragraph insertion/deletion (zero-length synthetic spans / empty patches),
-> and table row/cell insertion/deletion plus cell merge attributes —
-> while all other spans and OPC parts are written back byte-for-byte.
+> table row/cell insertion/deletion plus cell merge attributes, and paragraph insertion/deletion
+> inside table cells — while all other spans and OPC parts are written back byte-for-byte.
 > Span anchoring is **multi-part**, and Preserve Bag byte coverage spans the **entire package**.
 > Pagination, full OOXML codecs (revisions / comments / nested tables), and the Qt UI are still at the
 > interface / minimal-implementation stage — **not yet suitable for daily document editing**.
@@ -81,6 +81,7 @@ ctest --test-dir build --output-on-failure
 ./build/tools/asterc/asterc docx-erase-paragraph sample.docx 1 sample.paraerase.docx
 ./build/tools/asterc/asterc docx-table-edit sample.docx 0 insert-row 1 2 sample.tbl.docx
 ./build/tools/asterc/asterc docx-table-edit sample.docx 0 set-cell-span 0 0 2 sample.tblspan.docx
+./build/tools/asterc/asterc docx-table-edit sample.docx 0 insert-cell-paragraph 0 0 1 "Paragraph in cell" sample.cp.docx
 ```
 
 | Command | Purpose |
@@ -93,7 +94,7 @@ ctest --test-dir build --output-on-failure
 | `docx-insert-run` / `docx-erase-run` | Insert / delete a Run at a given position in a paragraph (structural editing) |
 | `docx-set-run-style` | Modify Run style properties (`fo:b` / `fo:i` / `fo:u` / `fo:font-size` / `fo:font-family`) |
 | `docx-insert-paragraph` / `docx-erase-paragraph` | Insert before / delete a top-level Modelled paragraph |
-| `docx-table-edit` | Table-level editing: `insert-row`, `erase-row`, `insert-cell`, `erase-cell`, `set-cell-span` |
+| `docx-table-edit` | Table-level editing: `insert-row`, `erase-row`, `insert-cell`, `erase-cell`, `set-cell-span`, `insert-cell-paragraph`, `erase-cell-paragraph` |
 
 `docx-import` uses **validate first, model atomically**: every descendant of `w:p`, `w:tbl`, and
 `w:sectPr` must fall inside the v1 whitelist before it is modelled as `Paragraph → Run`,
@@ -129,9 +130,11 @@ restores the original XML exactly. Paragraph-level operations target top-level e
 paragraph inside a table cell is rejected with `UnsupportedFormat`.
 
 Table-level editing uses `(xml:row-index, xml:cell-index)` anchors on `TableRow` / `TableCell` nodes.
-Structural patches (row/cell insertion/deletion and `w:tcPr` property updates such as `w:gridSpan`
-and `w:vMerge`) are merged into the same original-byte coordinate system as Run content patches and
-applied in a single pass, so retained cells keep their comments, whitespace, and formatting verbatim.
+Structural patches (row/cell/paragraph insertion/deletion inside cells and `w:tcPr` property
+updates such as `w:gridSpan` and `w:vMerge`) are merged into the same original-byte coordinate
+system as Run content patches and applied in a single pass, so retained content keeps its comments,
+whitespace, and formatting verbatim. Deleting a cell's last paragraph is rejected to keep output
+OOXML-valid.
 For batch validation on real corpora, see [tools/compatcheck](tools/compatcheck/README.md).
 
 ### Build the full project with the Qt desktop shell

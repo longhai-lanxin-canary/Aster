@@ -61,7 +61,9 @@ void print_help() {
         "                                       erase-row <row-index>\n"
         "                                       insert-cell <row-index> <cell-index> <text>\n"
         "                                       erase-cell <row-index> <cell-index>\n"
-        "                                       set-cell-span <row-index> <cell-index> <span>\n",
+        "                                       set-cell-span <row-index> <cell-index> <span>\n"
+        "                                       insert-cell-paragraph <row-index> <cell-index> <para-index> <text>\n"
+        "                                       erase-cell-paragraph <row-index> <cell-index> <para-index>\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -576,6 +578,41 @@ int docx_table_edit(std::string_view path, std::size_t table_index,
         if (!cell) { std::fprintf(stderr, "cell not found: %s\n", cell.error().message.c_str()); return 1; }
         result = editor.set_cell_property(cell.value(), "table:column-span",
                                           aster::model::PropertyValue{args[2]});
+    } else if (op == "insert-cell-paragraph" || op == "erase-cell-paragraph") {
+        const std::size_t need = op == "insert-cell-paragraph" ? 4 : 3;
+        if (args.size() < need) {
+            std::fprintf(stderr, "usage: %.*s <row-index> <cell-index> <para-index> [text]\n",
+                         static_cast<int>(op.size()), op.data());
+            return 2;
+        }
+        std::size_t pi = 0;
+        if (!parse_index(args[2].c_str(), pi)) {
+            std::fprintf(stderr, "invalid paragraph index: %s\n", args[2].c_str());
+            return 2;
+        }
+        const auto row = editor.row_at(table.value(), ri);
+        if (!row) { std::fprintf(stderr, "row not found: %s\n", row.error().message.c_str()); return 1; }
+        const auto cell = editor.cell_at(row.value(), ci);
+        if (!cell) { std::fprintf(stderr, "cell not found: %s\n", cell.error().message.c_str()); return 1; }
+        if (op == "insert-cell-paragraph") {
+            auto p = editor.insert_paragraph_in_cell(cell.value(), pi, args[3]);
+            if (!p) { std::fprintf(stderr, "insert-cell-paragraph failed: %s\n", p.error().message.c_str()); return 1; }
+        } else {
+            std::size_t seen = 0;
+            aster::base::NodeId target{0};
+            for (const auto child : editor.document().node(cell.value())->children()) {
+                const auto* n = editor.document().node(child);
+                if (n != nullptr && n->kind() == aster::model::NodeKind::Paragraph) {
+                    if (seen == pi) { target = child; break; }
+                    ++seen;
+                }
+            }
+            if (target.value == 0) {
+                std::fprintf(stderr, "paragraph index out of range\n");
+                return 1;
+            }
+            result = editor.erase_paragraph_in_cell(target);
+        }
     } else {
         std::fprintf(stderr, "unknown table op: %.*s\n",
                      static_cast<int>(op.size()), op.data());

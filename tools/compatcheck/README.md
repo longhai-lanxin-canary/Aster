@@ -39,6 +39,7 @@ python3 tools/compatcheck/make_synthetic_sample.py /tmp/aster-e2e.docx
 ./build/tools/asterc/asterc docx-erase-paragraph /tmp/aster-e2e.docx 1 /tmp/aster-e2e.paraerase.docx
 ./build/tools/asterc/asterc docx-table-edit /tmp/aster-e2e.docx 0 insert-row 1 2 /tmp/aster-e2e.tbl.docx
 ./build/tools/asterc/asterc docx-table-edit /tmp/aster-e2e.docx 0 set-cell-span 0 0 2 /tmp/aster-e2e.tblspan.docx
+./build/tools/asterc/asterc docx-table-edit /tmp/aster-e2e.docx 0 insert-cell-paragraph 0 0 1 "Paragraph in cell" /tmp/aster-e2e.cp.docx
 ```
 
 Only verifies that the tooling itself is correct — **not compatibility evidence**.
@@ -75,7 +76,8 @@ or path mismatches.
 - ✅ Run-level structural editing: `docx-insert-run` / `docx-erase-run` / `docx-set-run-style` support Run insertion/deletion and `fo:b` / `fo:i` / `fo:u` / `fo:font-size` / `fo:font-family` across body, table cells, and headers/footers; idempotent edits may leave dirty parts unchanged
 - ✅ Paragraph-level structural editing: `docx-insert-paragraph` / `docx-erase-paragraph` use zero-length synthetic spans and empty patches respectively; inserted paragraphs stay editable/removable and only top-level paragraphs are accepted
 - ✅ Table-level structural editing: `docx-table-edit` supports `insert-row` / `erase-row` / `insert-cell` / `erase-cell` / `set-cell-span` via `(xml:row-index, xml:cell-index)` anchors; structural patches and Run content patches are merged in one pass over the original span bytes
-- ⬜ Pending Phase 1: in-table paragraph structural editing, baseline measurement on 100 independent third-party real docx files, and a real Word (COM automation) per-page pixel diff < 0.05% comparator
+- ✅ In-cell paragraph structural editing: `insert-cell-paragraph` / `erase-cell-paragraph` use `xml:para-index` anchors and reject deletion of a cell's last paragraph
+- ⬜ Pending Phase 1: baseline measurement on 100 independent third-party real docx files, and a real Word (COM automation) per-page pixel diff < 0.05% comparator
 
 > Corpus source requirements are in [tests/corpus/README.md](../../tests/corpus/README.md):
 > independent third-party real documents only, never self-generated.
