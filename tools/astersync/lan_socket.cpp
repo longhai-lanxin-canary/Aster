@@ -235,7 +235,8 @@ Socket connect_local_timeout(const Destination& dest, int timeout_ms, std::strin
     Socket socket{static_cast<NativeSocket>(fd)};
 #ifdef _WIN32
     u_long nonblocking = 1;
-    (void)::ioctlsocket(static_cast<SOCKET>(socket.get()), FIONBIO, &nonblocking);
+    const long ioctl_enable = static_cast<long>(FIONBIO);
+    (void)::ioctlsocket(static_cast<SOCKET>(socket.get()), ioctl_enable, &nonblocking);
 #else
     const int flags = ::fcntl(static_cast<int>(socket.get()), F_GETFL, 0);
     (void)::fcntl(static_cast<int>(socket.get()), F_SETFL, flags | O_NONBLOCK);
@@ -301,7 +302,8 @@ Socket connect_local_timeout(const Destination& dest, int timeout_ms, std::strin
     }
 #ifdef _WIN32
     u_long blocking = 0;
-    (void)::ioctlsocket(static_cast<SOCKET>(socket.get()), FIONBIO, &blocking);
+    const long ioctl_disable = static_cast<long>(FIONBIO);
+    (void)::ioctlsocket(static_cast<SOCKET>(socket.get()), ioctl_disable, &blocking);
 #else
     (void)::fcntl(static_cast<int>(socket.get()), F_SETFL, flags);
 #endif
