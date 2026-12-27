@@ -18,6 +18,7 @@ void register_docx_cell_paragraph_tests();
 void register_sync_tests();
 void register_sync_s1_tests();
 void register_sync_bundle_tests();
+void register_sync_library_tests();
 
 int main() {
     ASTER_CASE("base: Result / MemoryStorage / bytes_equal", test_base);
@@ -38,5 +39,6 @@ int main() {
     register_sync_tests();
     register_sync_s1_tests();
     register_sync_bundle_tests();
+    register_sync_library_tests();
     return ::aster::test::summary();
 }

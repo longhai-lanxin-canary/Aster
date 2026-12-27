@@ -58,5 +58,17 @@ LocalSend-style REST parsing, routing and error responses. `tools/astersync trus
 `session-check` / `http-check` are CI gates; the extended `protocol-vector` SHA-256 encodes the trust
 policy for cross-platform verification.
 
+
+✅ **Receiving library conflict semantics landed** (`src/sync/library_sync.*`, zero sockets):
+`SyncLibrary` stores per-document version vectors and hashes in `.aster-sync/state.json`
+(deterministic JSON, atomic temp+rename write). `apply_bundle` adopts remote content when the
+remote vector dominates, keeps local content when the local vector dominates, merges vectors on
+identical content, and on concurrent divergent edits writes a conflict copy
+`<stem>.aster-conflict-<UTC>-<device>.<ext>` while leaving the local file untouched (same-second
+collisions get a numeric suffix). `accept_remote_delete` lets modification win over deletion when
+the local version dominates or is concurrent; `record_local_delete` tombstones for 90 days and
+`purge_tombstones` expires them. Promotion is gated by `docx-import` (`Dropped == 0`, whole-package
+coverage) and is atomic on POSIX; rejected inputs never touch the library or its state.
+
 ⬜ Pending: real ECDSA certificate generation and OS keystore integration, actual mutual TLS,
 Bluetooth OOB handshake over RFCOMM, device PIN UI, and six-pair hardware verification.

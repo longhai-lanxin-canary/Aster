@@ -52,5 +52,9 @@ close the `docx → bundle → docx` loop, and the receiver passes the existing 
 `docx-import` fidelity gates. A one-paragraph edit produces a **1-chunk delta**. No new dependency
 is used (vendored miniz + in-repo SHA-256), and no socket is introduced.
 
-⬜ Pending: actual transport of the payload over LAN mTLS / Bluetooth, version-vector conflict
-copies on the receiving library, tombstones, and 100-document real-corpus validation.
+✅ **Receiving library landed** (`src/sync/library_sync.*`): version-vector decisions
+(adopt / keep-local / conflict-copy / no-change), conflict copies, delete-vs-modify resolution,
+90-day tombstones and a fidelity gate before atomic promotion.
+
+⬜ Pending: actual transport of the payload over LAN mTLS / Bluetooth, network-side chunk resume,
+and 100-document real-corpus validation.

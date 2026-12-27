@@ -19,8 +19,9 @@ Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shel
 > In parallel, **Phase 6 / S0–S1** has landed the scoped sync foundation: a separate `aster-sync` process
 > with a LocalSend-inspired unified protocol, deterministic JSON, SHA-256 CAS chunk index, version vectors,
 > HLC preference store, scoped egress policy, TOFU/PIN trust ledger, REST session state machine, HTTP
-> routing, and a **transport-independent CAS payload layer** (`docx → .asterpack → docx`; a one-paragraph
-> edit yields a **1-chunk delta**) — **still zero sockets**; see
+> routing, a **transport-independent CAS payload layer** (`docx → .asterpack → docx`; a one-paragraph
+> edit yields a **1-chunk delta**), and a **receiving sync library** (version vectors, conflict copies,
+> 90-day tombstones, fidelity gate before atomic promotion) — **still zero sockets**; see
 > [Offline P2P Sync Architecture](docs/architecture/offline-p2p-sync-design.md).
 > The roadmap is **exit-criteria driven**, with no calendar deadlines; see [docs/roadmap.md](docs/roadmap.md).
 
@@ -92,6 +93,9 @@ ctest --test-dir build --output-on-failure
 ./build/tools/astersync/aster-sync bundle-inspect sample.asterpack
 ./build/tools/astersync/aster-sync bundle-apply sample.asterpack sample.received.docx
 ./build/tools/astersync/aster-sync bundle-diff base.asterpack edited.asterpack
+./build/tools/astersync/aster-sync library-apply library/ report.docx sample.asterpack
+./build/tools/astersync/aster-sync library-state library/
+./build/tools/astersync/aster-sync library-delete library/ report.docx
 ./build/tools/asterc/asterc docx-insert-paragraph sample.docx 1 "New paragraph" sample.para.docx
 ./build/tools/asterc/asterc docx-erase-paragraph sample.docx 1 sample.paraerase.docx
 ./build/tools/asterc/asterc docx-table-edit sample.docx 0 insert-row 1 2 sample.tbl.docx
@@ -112,6 +116,8 @@ ctest --test-dir build --output-on-failure
 | `docx-table-edit` | Table-level editing: `insert-row`, `erase-row`, `insert-cell`, `erase-cell`, `set-cell-span`, `insert-cell-paragraph`, `erase-cell-paragraph` |
 | `bundle-create` / `bundle-apply` | Pack a `.docx` into a transport-independent CAS `.asterpack` (manifest + `chunks/<sha256>`) / rebuild a `.docx`, verifying every part hash |
 | `bundle-inspect` / `bundle-diff` | Print manifest, part/chunk stats and version vector / report the chunks and bytes a receiver must fetch to move between two bundles |
+| `library-apply` | Apply a bundle to a receiving library: version-vector decision, fidelity gate, atomic promotion, conflict copy or keep-local |
+| `library-state` / `library-delete` | Print library state (entries, version vectors, tombstones, origin device) / record a local deletion as a 90-day tombstone |
 
 `docx-import` uses **validate first, model atomically**: every descendant of `w:p`, `w:tbl`, and
 `w:sectPr` must fall inside the v1 whitelist before it is modelled as `Paragraph → Run`,
@@ -182,7 +188,7 @@ CMake Presets are also available: `cmake --preset dev` / `cmake --build --preset
 | `src/platform_impl` | L1 | `aster_platform` | Offline constraint guard and the single platform-specific implementation point |
 | `src/sync` | Sync (side process) | `aster_sync_core` | LocalSend-style unified protocol DTO, deterministic JSON, CAS chunk index, version vectors, HLC preference store, scoped egress policy — pure data layer, zero sockets in S0 |
 | `tools/asterc` | Tooling | `asterc` | Headless CLI for format conversion / batch processing / CI integration |
-| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check` / `bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff`. S1 data layer + transport-independent CAS payload layer are complete but **still zero sockets** |
+| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check` / `bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff` / `library-apply` / `library-state` / `library-delete`. S1 data layer, CAS payload layer and receiving sync library are complete but **still zero sockets** |
 
 ## Key Design Decisions
 

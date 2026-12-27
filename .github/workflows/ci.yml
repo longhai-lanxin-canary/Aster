@@ -67,6 +67,18 @@ jobs:
           ./build/tools/astersync/aster-sync bundle-diff /tmp/aster-bundle.asterpack /tmp/aster-bundle.edited.asterpack
           python3 -c "import zipfile; a=zipfile.ZipFile('/tmp/aster-bundle.docx'); b=zipfile.ZipFile('/tmp/aster-bundle.out.docx'); assert a.namelist()==b.namelist(); assert all(a.read(n)==b.read(n) for n in a.namelist()); print('bundle round-trip: all OPC parts byte-identical')"
 
+      - name: 接收端同步库自检 (版本向量 / 冲突副本 / 墓碑 / 原子入库)
+        if: runner.os == 'Linux'
+        run: |
+          rm -rf /tmp/aster-lib /tmp/aster-lib2 && mkdir -p /tmp/aster-lib /tmp/aster-lib2
+          ./build/tools/astersync/aster-sync library-apply /tmp/aster-lib report.docx /tmp/aster-bundle.asterpack 1700000000000
+          ./build/tools/astersync/aster-sync library-apply /tmp/aster-lib report.docx /tmp/aster-bundle.asterpack 1700000001000
+          ./build/tools/astersync/aster-sync library-delete /tmp/aster-lib report.docx 1700000002000
+          ./build/tools/astersync/aster-sync library-apply /tmp/aster-lib report.docx /tmp/aster-bundle.asterpack 1700000003000
+          ./build/tools/astersync/aster-sync library-state /tmp/aster-lib
+          ./build/tools/astersync/aster-sync library-apply /tmp/aster-lib2 report.docx /tmp/aster-bundle.asterpack 1700000000000
+          python3 -c "import json,pathlib,zipfile; s=json.loads(pathlib.Path('/tmp/aster-lib/.aster-sync/state.json').read_text()); assert s['schema']==1 and len(s['entries'])==1 and s['entries'][0]['deleted'] is False; a=zipfile.ZipFile('/tmp/aster-bundle.docx'); b=zipfile.ZipFile('/tmp/aster-lib/report.docx'); assert all(a.read(n)==b.read(n) for n in a.namelist()); print('library sync: adopt / no-change / delete-vs-modify / atomic promotion ok')"
+
       - name: 往返验证框架自检（合成样例）
         if: runner.os == 'Linux'
         run: |

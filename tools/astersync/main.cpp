@@ -8,13 +8,16 @@
 #include <aster/sync/http_message.hpp>
 #include <aster/sync/identity.hpp>
 #include <aster/sync/ilink_transport.hpp>
+#include <aster/sync/library_sync.hpp>
 #include <aster/sync/json.hpp>
 #include <aster/sync/prefs_store.hpp>
 #include <aster/sync/session.hpp>
 #include <aster/sync/protocol.hpp>
 #include <aster/sync/version_vector.hpp>
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -60,7 +63,13 @@ void print_help() {
         "  aster-sync bundle-apply <file.asterpack> <out.docx>\n"
         "                                     重组装 OPC 包并还原逐字节一致的 docx\n"
         "  aster-sync bundle-diff <base.asterpack> <new.asterpack>\n"
-        "                                     报告新载荷相对本地已有 CAS 块的差量\n",
+        "                                     报告新载荷相对本地已有 CAS 块的差量\n"
+        "  aster-sync library-apply <root> <name.docx> <bundle.asterpack> [now-ms]\n"
+        "                                     把载荷应用进接收端同步库（冲突副本 / 墓碑 / 原子入库）\n"
+        "  aster-sync library-state <root>\n"
+        "                                     打印同步库状态（版本向量、墓碑、来源设备）\n"
+        "  aster-sync library-delete <root> <name.docx> [now-ms]\n"
+        "                                     本地删除：推进版本向量并落墓碑\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -350,6 +359,102 @@ int bundle_diff(const char* base_path, const char* new_path) {
     return 0;
 }
 
+int library_apply(const char* root, const char* name, const char* bundle_path,
+                  std::int64_t now_ms) {
+    using aster::base::ByteBuffer;
+    using aster::base::ByteView;
+    ByteBuffer raw;
+    if (!read_file(bundle_path, raw)) {
+        std::fprintf(stderr, "cannot read %s\n", bundle_path);
+        return 1;
+    }
+    const auto view = aster::sync::read_bundle(ByteView{raw.data(), raw.size()});
+    if (!view) {
+        std::fprintf(stderr, "bundle validation failed: %s\n", view.error().message.c_str());
+        return 1;
+    }
+    aster::sync::SyncLibrary library{root};
+    auto loaded = library.load();
+    if (!loaded) {
+        std::fprintf(stderr, "library load failed: %s\n", loaded.error().message.c_str());
+        return 1;
+    }
+    auto outcome = library.apply_bundle(view.value(), name, now_ms);
+    if (!outcome) {
+        std::fprintf(stderr, "library apply failed: %s\n", outcome.error().message.c_str());
+        return 1;
+    }
+    const char* action = "no-change";
+    switch (outcome.value().action) {
+        case aster::sync::LibraryAction::AdoptRemote: action = "adopt-remote"; break;
+        case aster::sync::LibraryAction::KeepLocal: action = "keep-local"; break;
+        case aster::sync::LibraryAction::ConflictCopy: action = "conflict-copy"; break;
+        case aster::sync::LibraryAction::NoChange: action = "no-change"; break;
+    }
+    std::printf("library-apply: PASS (%s)\n", action);
+    std::printf("  file            : %s\n", outcome.value().file_name.c_str());
+    std::printf("  sha256          : %s\n", outcome.value().sha256.c_str());
+    if (!outcome.value().conflict_name.empty()) {
+        std::printf("  conflict copy   : %s\n", outcome.value().conflict_name.c_str());
+    }
+    if (outcome.value().action != aster::sync::LibraryAction::KeepLocal) {
+        std::printf("  receiver gate   : Dropped=0, whole-package coverage complete\n");
+    } else {
+        std::printf("  receiver gate   : skipped (local version is newer)\n");
+    }
+    return 0;
+}
+
+int library_state(const char* root) {
+    aster::sync::SyncLibrary library{root};
+    auto loaded = library.load();
+    if (!loaded) {
+        std::fprintf(stderr, "library load failed: %s\n", loaded.error().message.c_str());
+        return 1;
+    }
+    std::printf("library-state (%s)\n", root);
+    std::printf("  entries         : %zu\n", library.entries().size());
+    for (const auto& [name, e] : library.entries()) {
+        std::printf("  %-44s %s sha=%s origin=%s vv=", name.c_str(),
+                    e.deleted ? "deleted" : "present", e.sha256.substr(0, 12).c_str(),
+                    e.origin_device.c_str());
+        bool first = true;
+        for (const auto& [device, counter] : e.version) {
+            std::printf("%s%s:%llu", first ? "" : ",", device.c_str(),
+                        static_cast<unsigned long long>(counter));
+            first = false;
+        }
+        if (e.deleted) {
+            std::printf(" deletedAt=%lld", static_cast<long long>(e.deleted_at_ms));
+        }
+        std::printf("\n");
+    }
+    return 0;
+}
+
+int library_delete(const char* root, const char* name, std::int64_t now_ms) {
+    aster::sync::SyncLibrary library{root};
+    auto loaded = library.load();
+    if (!loaded) {
+        std::fprintf(stderr, "library load failed: %s\n", loaded.error().message.c_str());
+        return 1;
+    }
+    auto done = library.record_local_delete(name, "local", now_ms);
+    if (!done) {
+        std::fprintf(stderr, "library delete failed: %s\n", done.error().message.c_str());
+        return 1;
+    }
+    std::printf("library-delete: PASS (tombstone recorded for %s)\n", name);
+    return 0;
+}
+
+std::int64_t parse_now_or_clock(int argc, char** argv, int index) {
+    if (argc > index) return std::strtoll(argv[index], nullptr, 10);
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -378,6 +483,17 @@ int main(int argc, char** argv) {
     }
     if (cmd == "bundle-diff") {
         return argc >= 4 ? bundle_diff(argv[2], argv[3]) : (print_help(), 2);
+    }
+    if (cmd == "library-apply") {
+        return argc >= 5 ? library_apply(argv[2], argv[3], argv[4], parse_now_or_clock(argc, argv, 5))
+                         : (print_help(), 2);
+    }
+    if (cmd == "library-state") {
+        return argc >= 3 ? library_state(argv[2]) : (print_help(), 2);
+    }
+    if (cmd == "library-delete") {
+        return argc >= 4 ? library_delete(argv[2], argv[3], parse_now_or_clock(argc, argv, 4))
+                         : (print_help(), 2);
     }
     print_help();
     return cmd == "--help" ? 0 : 2;
