@@ -36,9 +36,16 @@ class ASTER_API PrefsStore {
 public:
     bool set(std::string key, std::string value, Hlc clock, PrefScope scope);
     bool merge_remote(const PrefEntry& entry);
+    /// 删除：写入墓碑（值清空、tombstone=true），使删除可以随同步传播
+    bool remove(std::string key, Hlc clock);
     std::optional<PrefEntry> get(std::string_view key) const;
     std::vector<PrefEntry> export_user() const;
     std::size_t size() const noexcept { return entries_.size(); }
+    const std::map<std::string, PrefEntry, std::less<>>& entries() const noexcept {
+        return entries_;
+    }
+    /// 整表替换（仅供 prefs.db 回滚恢复快照使用，不走 LWW）
+    void replace(std::map<std::string, PrefEntry, std::less<>> entries);
 
 private:
     std::map<std::string, PrefEntry, std::less<>> entries_;

@@ -20,18 +20,38 @@ bool PrefsStore::set(std::string key, std::string value, Hlc clock, PrefScope sc
     e.value = std::move(value);
     e.clock = std::move(clock);
     e.scope = scope;
-    entries_.insert_or_assign(std::move(e.key), std::move(e));
+    const std::string map_key = e.key;
+    entries_.insert_or_assign(map_key, std::move(e));
     return true;
 }
 
 bool PrefsStore::merge_remote(const PrefEntry& entry) {
     if (entry.key.empty() || entry.scope != PrefScope::User) return false;
+    if (entry.tombstone) return remove(entry.key, entry.clock);
     return set(entry.key, entry.value, entry.clock, entry.scope);
+}
+
+bool PrefsStore::remove(std::string key, Hlc clock) {
+    if (key.empty()) return false;
+    const auto it = entries_.find(key);
+    if (it != entries_.end() && compare_hlc(clock, it->second.clock) < 0) return false;
+    PrefEntry e;
+    e.key = std::move(key);
+    e.clock = std::move(clock);
+    e.tombstone = true;
+    e.scope = it != entries_.end() ? it->second.scope : PrefScope::User;
+    const std::string map_key = e.key;
+    entries_.insert_or_assign(map_key, std::move(e));
+    return true;
 }
 
 std::optional<PrefEntry> PrefsStore::get(std::string_view key) const {
     const auto it = entries_.find(key);
     return it == entries_.end() ? std::nullopt : std::optional<PrefEntry>{it->second};
+}
+
+void PrefsStore::replace(std::map<std::string, PrefEntry, std::less<>> entries) {
+    entries_ = std::move(entries);
 }
 
 std::vector<PrefEntry> PrefsStore::export_user() const {

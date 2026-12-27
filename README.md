@@ -96,6 +96,10 @@ ctest --test-dir build --output-on-failure
 ./build/tools/astersync/aster-sync library-apply library/ report.docx sample.asterpack
 ./build/tools/astersync/aster-sync library-state library/
 ./build/tools/astersync/aster-sync library-delete library/ report.docx
+./build/tools/astersync/aster-sync prefs-set prefs.db devA ui.theme dark
+./build/tools/astersync/aster-sync prefs-export prefs.db prefs.json
+./build/tools/astersync/aster-sync prefs-import prefs.db remote.json
+./build/tools/astersync/aster-sync prefs-rollback prefs.db 1700000000000
 ./build/tools/asterc/asterc docx-insert-paragraph sample.docx 1 "New paragraph" sample.para.docx
 ./build/tools/asterc/asterc docx-erase-paragraph sample.docx 1 sample.paraerase.docx
 ./build/tools/asterc/asterc docx-table-edit sample.docx 0 insert-row 1 2 sample.tbl.docx
@@ -118,6 +122,9 @@ ctest --test-dir build --output-on-failure
 | `bundle-inspect` / `bundle-diff` | Print manifest, part/chunk stats and version vector / report the chunks and bytes a receiver must fetch to move between two bundles |
 | `library-apply` | Apply a bundle to a receiving library: version-vector decision, fidelity gate, atomic promotion, conflict copy or keep-local |
 | `library-state` / `library-delete` | Print library state (entries, version vectors, tombstones, origin device) / record a local deletion as a 90-day tombstone |
+| `prefs-set` / `prefs-remove` / `prefs-show` | Write or tombstone a user preference in `prefs.db` / print entries, scopes, clocks and snapshot count |
+| `prefs-export` / `prefs-import` | Export the deterministic user-scope interchange bundle / validate and merge a remote bundle field by field |
+| `prefs-rollback` | Restore the most recent snapshot at or before a timestamp (30-day window) with fresh clocks |
 
 `docx-import` uses **validate first, model atomically**: every descendant of `w:p`, `w:tbl`, and
 `w:sectPr` must fall inside the v1 whitelist before it is modelled as `Paragraph → Run`,
@@ -188,7 +195,7 @@ CMake Presets are also available: `cmake --preset dev` / `cmake --build --preset
 | `src/platform_impl` | L1 | `aster_platform` | Offline constraint guard and the single platform-specific implementation point |
 | `src/sync` | Sync (side process) | `aster_sync_core` | LocalSend-style unified protocol DTO, deterministic JSON, CAS chunk index, version vectors, HLC preference store, scoped egress policy — pure data layer, zero sockets in S0 |
 | `tools/asterc` | Tooling | `asterc` | Headless CLI for format conversion / batch processing / CI integration |
-| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check` / `bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff` / `library-apply` / `library-state` / `library-delete`. S1 data layer, CAS payload layer and receiving sync library are complete but **still zero sockets** |
+| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check` / `bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff` / `library-apply` / `library-state` / `library-delete` / `prefs-set` / `prefs-remove` / `prefs-show` / `prefs-export` / `prefs-import` / `prefs-rollback`. S1 data layer, CAS payload layer, receiving sync library and prefs database are complete but **still zero sockets** |
 
 ## Key Design Decisions
 

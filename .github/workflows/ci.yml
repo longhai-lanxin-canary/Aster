@@ -79,6 +79,27 @@ jobs:
           ./build/tools/astersync/aster-sync library-apply /tmp/aster-lib2 report.docx /tmp/aster-bundle.asterpack 1700000000000
           python3 -c "import json,pathlib,zipfile; s=json.loads(pathlib.Path('/tmp/aster-lib/.aster-sync/state.json').read_text()); assert s['schema']==1 and len(s['entries'])==1 and s['entries'][0]['deleted'] is False; a=zipfile.ZipFile('/tmp/aster-bundle.docx'); b=zipfile.ZipFile('/tmp/aster-lib/report.docx'); assert all(a.read(n)==b.read(n) for n in a.namelist()); print('library sync: adopt / no-change / delete-vs-modify / atomic promotion ok')"
 
+      - name: 偏好同步自检 (HLC 合并 / 墓碑 / 30 天回滚)
+        if: runner.os == 'Linux'
+        run: |
+          rm -rf /tmp/aster-prefs && mkdir -p /tmp/aster-prefs
+          S=./build/tools/astersync/aster-sync
+          P=/tmp/aster-prefs
+          $S prefs-set $P/a.db devA ui.theme light 1000
+          $S prefs-set $P/a.db devA editor.font 14 1010
+          $S prefs-set $P/b.db devB ui.theme dark 1030
+          $S prefs-export $P/a.db $P/a.json
+          $S prefs-export $P/b.db $P/b.json
+          $S prefs-import $P/a.db $P/b.json 2000
+          $S prefs-import $P/b.db $P/a.json 2000
+          $S prefs-remove $P/a.db devA editor.font 2010
+          $S prefs-export $P/a.db $P/a2.json
+          $S prefs-import $P/b.db $P/a2.json 3000
+          $S prefs-rollback $P/b.db 2050 5000
+          $S prefs-show $P/a.db
+          $S prefs-show $P/b.db
+          python3 -c "import json,pathlib; load=lambda p:{e['key']:e for e in json.loads(pathlib.Path(p).read_text())['entries']}; a=load('/tmp/aster-prefs/a.db'); b=load('/tmp/aster-prefs/b.db'); assert a['ui.theme']['value']=='dark'; assert a['editor.font']['tombstone'] and b['editor.font']['tombstone']; assert a['ui.theme']['clock']['node']=='devB'; assert b['ui.theme']['value']=='dark'; assert b['ui.theme']['clock']['wallMs']==5000; print('prefs sync: field-level LWW / tombstone / 30-day rollback ok')"
+
       - name: 往返验证框架自检（合成样例）
         if: runner.os == 'Linux'
         run: |

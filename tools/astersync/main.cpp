@@ -10,6 +10,7 @@
 #include <aster/sync/ilink_transport.hpp>
 #include <aster/sync/library_sync.hpp>
 #include <aster/sync/json.hpp>
+#include <aster/sync/prefs_db.hpp>
 #include <aster/sync/prefs_store.hpp>
 #include <aster/sync/session.hpp>
 #include <aster/sync/protocol.hpp>
@@ -69,7 +70,17 @@ void print_help() {
         "  aster-sync library-state <root>\n"
         "                                     打印同步库状态（版本向量、墓碑、来源设备）\n"
         "  aster-sync library-delete <root> <name.docx> [now-ms]\n"
-        "                                     本地删除：推进版本向量并落墓碑\n",
+        "                                     本地删除：推进版本向量并落墓碑\n"
+        "  aster-sync prefs-set <prefs.db> <device> <key> <value> [wall-ms]\n"
+        "  aster-sync prefs-remove <prefs.db> <device> <key> [wall-ms]\n"
+        "                                     写入 / 删除一条用户偏好（自动快照 + 原子落盘）\n"
+        "  aster-sync prefs-show <prefs.db>  打印全部偏好与快照数量\n"
+        "  aster-sync prefs-export <prefs.db> <out.json>\n"
+        "                                     导出用户作用域互换包（不含 device 作用域）\n"
+        "  aster-sync prefs-import <prefs.db> <in.json> [now-ms]\n"
+        "                                     校验并合并远端偏好，报告变更条数\n"
+        "  aster-sync prefs-rollback <prefs.db> <at-ms> [now-ms]\n"
+        "                                     回滚到 at-ms 之前最近的快照（30 天窗口）\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -455,6 +466,112 @@ std::int64_t parse_now_or_clock(int argc, char** argv, int index) {
         .count();
 }
 
+int prefs_set(const char* db_path, const char* device, const char* key, const char* value,
+              std::int64_t wall_ms, bool remove) {
+    aster::sync::PrefsDatabase db{db_path, device};
+    auto loaded = db.load();
+    if (!loaded) {
+        std::fprintf(stderr, "prefs load failed: %s\n", loaded.error().message.c_str());
+        return 1;
+    }
+    const aster::sync::Hlc clock{static_cast<std::uint64_t>(wall_ms), 0, device};
+    auto changed = remove ? db.remove(key, clock)
+                          : db.set(key, value, clock, aster::sync::PrefScope::User);
+    if (!changed) {
+        std::fprintf(stderr, "%s failed: %s\n", remove ? "prefs-remove" : "prefs-set",
+                     changed.error().message.c_str());
+        return 1;
+    }
+    if (!changed.value()) {
+        std::printf("%s: SKIPPED (a newer HLC already wins)\n",
+                    remove ? "prefs-remove" : "prefs-set");
+        return 0;
+    }
+    std::printf("%s: PASS (%s, device=%s, wallMs=%lld, snapshots=%zu)\n",
+                remove ? "prefs-remove" : "prefs-set", key, device,
+                static_cast<long long>(wall_ms), db.snapshot_count());
+    return 0;
+}
+
+int prefs_show(const char* db_path) {
+    aster::sync::PrefsDatabase db{db_path, ""};
+    auto loaded = db.load();
+    if (!loaded) {
+        std::fprintf(stderr, "prefs load failed: %s\n", loaded.error().message.c_str());
+        return 1;
+    }
+    std::printf("prefs-show (%s)\n", db_path);
+    std::printf("  entries         : %zu\n", db.store().size());
+    std::printf("  snapshots       : %zu\n", db.snapshot_count());
+    for (const auto& [key, entry] : db.store().entries()) {
+        std::printf("  %-24s %-8s %s%s  hlc=%llu/%u/%s\n", key.c_str(),
+                    entry.scope == aster::sync::PrefScope::Device ? "device" : "user",
+                    entry.tombstone ? "(tombstone)" : entry.value.c_str(),
+                    entry.tombstone ? "" : "",
+                    static_cast<unsigned long long>(entry.clock.wall_ms), entry.clock.counter,
+                    entry.clock.node_id.c_str());
+    }
+    return 0;
+}
+
+int prefs_export(const char* db_path, const char* out_path) {
+    aster::sync::PrefsDatabase db{db_path, ""};
+    auto loaded = db.load();
+    if (!loaded) {
+        std::fprintf(stderr, "prefs load failed: %s\n", loaded.error().message.c_str());
+        return 1;
+    }
+    const std::string bundle = db.export_user_bundle();
+    std::ofstream out{out_path, std::ios::binary | std::ios::trunc};
+    out.write(bundle.data(), static_cast<std::streamsize>(bundle.size()));
+    if (!out.good()) {
+        std::fprintf(stderr, "cannot write %s\n", out_path);
+        return 1;
+    }
+    std::printf("prefs-export: PASS (%s, %zu bytes, user-scope only)\n", out_path, bundle.size());
+    return 0;
+}
+
+int prefs_import(const char* db_path, const char* in_path, std::int64_t now_ms) {
+    aster::base::ByteBuffer raw;
+    if (!read_file(in_path, raw)) {
+        std::fprintf(stderr, "cannot read %s\n", in_path);
+        return 1;
+    }
+    aster::sync::PrefsDatabase db{db_path, ""};
+    auto loaded = db.load();
+    if (!loaded) {
+        std::fprintf(stderr, "prefs load failed: %s\n", loaded.error().message.c_str());
+        return 1;
+    }
+    const std::string_view text{reinterpret_cast<const char*>(raw.data()), raw.size()};
+    auto applied = db.import_user_bundle(text, now_ms);
+    if (!applied) {
+        std::fprintf(stderr, "prefs-import failed: %s\n", applied.error().message.c_str());
+        return 1;
+    }
+    std::printf("prefs-import: PASS (applied %zu field(s), snapshots=%zu)\n", applied.value(),
+                db.snapshot_count());
+    return 0;
+}
+
+int prefs_rollback(const char* db_path, std::int64_t at_ms, std::int64_t now_ms) {
+    aster::sync::PrefsDatabase db{db_path, "local"};
+    auto loaded = db.load();
+    if (!loaded) {
+        std::fprintf(stderr, "prefs load failed: %s\n", loaded.error().message.c_str());
+        return 1;
+    }
+    auto restored = db.rollback(at_ms, now_ms);
+    if (!restored) {
+        std::fprintf(stderr, "prefs-rollback failed: %s\n", restored.error().message.c_str());
+        return 1;
+    }
+    std::printf("prefs-rollback: PASS (restored %zu user field(s) with fresh clocks)\n",
+                restored.value());
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -493,6 +610,29 @@ int main(int argc, char** argv) {
     }
     if (cmd == "library-delete") {
         return argc >= 4 ? library_delete(argv[2], argv[3], parse_now_or_clock(argc, argv, 4))
+                         : (print_help(), 2);
+    }
+    if (cmd == "prefs-set") {
+        return argc >= 6 ? prefs_set(argv[2], argv[3], argv[4], argv[5], parse_now_or_clock(argc, argv, 6), false)
+                         : (print_help(), 2);
+    }
+    if (cmd == "prefs-remove") {
+        return argc >= 5 ? prefs_set(argv[2], argv[3], argv[4], "", parse_now_or_clock(argc, argv, 5), true)
+                         : (print_help(), 2);
+    }
+    if (cmd == "prefs-show") {
+        return argc >= 3 ? prefs_show(argv[2]) : (print_help(), 2);
+    }
+    if (cmd == "prefs-export") {
+        return argc >= 4 ? prefs_export(argv[2], argv[3]) : (print_help(), 2);
+    }
+    if (cmd == "prefs-import") {
+        return argc >= 4 ? prefs_import(argv[2], argv[3], parse_now_or_clock(argc, argv, 4))
+                         : (print_help(), 2);
+    }
+    if (cmd == "prefs-rollback") {
+        return argc >= 4 ? prefs_rollback(argv[2], std::strtoll(argv[3], nullptr, 10),
+                                          parse_now_or_clock(argc, argv, 4))
                          : (print_help(), 2);
     }
     print_help();

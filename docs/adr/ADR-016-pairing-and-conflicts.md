@@ -70,5 +70,14 @@ the local version dominates or is concurrent; `record_local_delete` tombstones f
 `purge_tombstones` expires them. Promotion is gated by `docx-import` (`Dropped == 0`, whole-package
 coverage) and is atomic on POSIX; rejected inputs never touch the library or its state.
 
+✅ **Preferences database landed** (`src/sync/prefs_db.*`, zero sockets): `prefs.db` stores
+`user` and `device` entries plus auto-snapshots in deterministic JSON with atomic replace.
+Field-level HLC LWW resolves conflicts; deletes become tombstones and propagate through the
+deterministic user-scope bundle (`export_user_bundle` / `import_user_bundle`). `device`-scoped
+entries are never exported, never merged and never touched by rollback. Every accepted change
+snapshots the previous state; snapshots older than 30 days are pruned, and
+`rollback(at_ms, now_ms)` restores the newest snapshot at or before `at_ms` using fresh
+`(now_ms, device_id)` clocks so the rollback wins subsequent merges.
+
 ⬜ Pending: real ECDSA certificate generation and OS keystore integration, actual mutual TLS,
 Bluetooth OOB handshake over RFCOMM, device PIN UI, and six-pair hardware verification.
