@@ -19,6 +19,14 @@ Accepted decisions are not overturned casually; changing one requires a new ADR 
 | ADR-010 | Open-source licensing: MPL-2.0 for core libraries (file-level copyleft) | Proposed | [ADR-010](ADR-010-licensing.md) |
 | ADR-011 | Independent referees and ratchet thresholds for compatibility validation | Proposed | See main plan §6 *(Chinese archive)* |
 | ADR-012 | Scripting engine selection (Lua 5.4 vs QuickJS) | Pending | See Q1 below |
+| ADR-013 | Scoped offline guarantee for local-only sync (narrows ADR-009) | Proposed | [ADR-013](ADR-013-offline-scope.md) |
+| ADR-014 | Three-tier local transport ladder (Bluetooth / Wi-Fi Direct / same-LAN) | Proposed | [ADR-014](ADR-014-local-transport-ladder.md) |
+| ADR-015 | Content-addressed, fidelity-preserving document sync | Proposed | [ADR-015](ADR-015-content-addressed-sync.md) |
+| ADR-016 | Device pairing, identity, and preference conflict resolution | Proposed | [ADR-016](ADR-016-pairing-and-conflicts.md) |
+
+## Design Documents
+
+- [Offline P2P Sync Architecture](../architecture/offline-p2p-sync-design.md) — full design for cross-device document and preference sync over Bluetooth and Wi-Fi Direct / local link; the four ADRs above are the decision records for that design. **All four are proposals awaiting approval; no sync code has been landed.**
 
 ## Open Decisions (Need an ADR)
 

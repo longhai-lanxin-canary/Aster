@@ -1,0 +1,45 @@
+# ADR-015: Content-Addressed, Fidelity-Preserving Document Sync
+
+- **Status**: Proposed
+- **Date**: 2026-12-27
+
+## Context
+
+Aster's defining invariant is byte-level fidelity: `Preserve Bag` anchors every byte of `document.xml` via exact spans, unmodelled elements are read-only, and `Dropped` must always be zero. A document export that re-serialises the UDM would destroy unmodelled bytes and invalidate the fidelity gates established in Phase 1. Sync must not become a back door around those guarantees.
+
+## Decision
+
+**Synchronise the original OPC package bytes as content-addressed (SHA-256) chunks, never the UDM.**
+
+1. Build a part manifest from `aster::format::OpcPackage`: part name, size, SHA-256, and ZIP metadata (compression method, timestamp, attributes, entry order).
+2. Split each part into 128 KiB fixed-size chunks identified by `sha256(chunk_bytes)`; maintain a local CAS chunk store shared across all documents.
+3. On sync, exchange part manifests first, then transmit only chunks the receiver does not already have.
+4. Reassemble the OPC package on the receiver using the manifest, verify every chunk hash, and run the existing fidelity gates (`opc-roundtrip`, `docx-import`: `Dropped == 0`, span / other-part / package coverage complete, Preserve Bag integrity `ok`) before atomically promoting the file into the library.
+5. Track document convergence with a per-device version vector (device ID → monotonic counter), following the Syncthing BEP model. On divergent edits, **preserve both versions** (`<name>.aster-conflict-<UTC>-<device>.<ext>`); never silently overwrite and never perform automatic byte-level three-way merge. Delete vs. modify resolves in favour of modification with a conflict copy retained.
+
+## Rationale
+
+- **Fidelity-preserving by construction**: the receiver obtains the exact original bytes, then rebuilds its own UDM and Preserve Bag locally. Sync cannot introduce `Dropped` nodes or alter unmodelled spans.
+- **Bandwidth-efficient**: a one-paragraph edit in a 10 MiB document transfers roughly one 128 KiB chunk plus the manifest; identical boilerplate and media are deduplicated globally.
+- Reuses existing infrastructure (`OpcPackage`, `PreserveBag`, `CodecRegistry`, `asterc` fidelity gates) instead of introducing a second serialisation format.
+- Version vectors and conflict-copy semantics are a proven local-first pattern (Syncthing BEP v1); avoiding automatic merge is the correct trade-off when byte fidelity is the product promise.
+
+## Rejected Alternatives
+
+| Alternative | Reason for Rejection |
+|---|---|
+| Serialise the UDM and sync the model | Loses Preserve Bag bytes or requires shipping the bag anyway; risks corrupting fidelity |
+| CRDT over document nodes | Cannot represent arbitrary unmodelled OOXML bytes; conflicts with P2 byte fidelity |
+| Whole-file transfer only | Simple, but wastes bandwidth on large documents and media |
+| Last-writer-wins overwrite | Silently destroys one device's edits — unacceptable for office documents |
+
+## Consequences
+
+- A local CAS chunk store and part-manifest index must be added to `aster-sync`, with garbage collection reference-counted by the library.
+- Chunk-level encryption is not required (the transport is already authenticated and encrypted end-to-end), but chunk hashes are verified on receipt.
+- Conflict copies become normal library files and participate in subsequent sync rounds.
+- Deletion tombstones require bounded retention (default 90 days) to avoid resurrection on reconnect.
+
+## Current Implementation Status
+
+⬜ Design only; the chunk index will be built directly on top of the existing `OpcPackage` / `PreserveBag` interfaces once ADR-013 is approved.
