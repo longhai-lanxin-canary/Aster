@@ -116,6 +116,59 @@ base::Result<std::string> serialize_paragraph_xml(const model::Document& doc,
     return out;
 }
 
+/// 序列化一个单元格（含 w:tcPr 与子段落）
+base::Result<std::string> serialize_cell_xml(const model::Document& doc, NodeId cell_id) {
+    const auto* cell = doc.node(cell_id);
+    if (cell == nullptr || cell->kind() != NodeKind::TableCell) {
+        return Error::make(ErrorCode::InvalidArgument, "synthetic cell is not a TableCell");
+    }
+    std::string tcpr;
+    if (const auto* v = cell->properties().get_as<std::string>("fo:width")) {
+        tcpr += "<w:tcW w:w=\"" + encode_xml_attr(*v) + "\"/>";
+    }
+    if (const auto* v = cell->properties().get_as<std::string>("table:column-span")) {
+        tcpr += "<w:gridSpan w:val=\"" + encode_xml_attr(*v) + "\"/>";
+    }
+    if (const auto* v = cell->properties().get_as<std::string>("table:row-merge")) {
+        tcpr += (*v == "restart") ? "<w:vMerge w:val=\"restart\"/>" : "<w:vMerge/>";
+    }
+    std::string out = "<w:tc>";
+    if (!tcpr.empty()) out += "<w:tcPr>" + tcpr + "</w:tcPr>";
+    for (const auto child : cell->children()) {
+        const auto* n = doc.node(child);
+        if (n == nullptr || n->kind() != NodeKind::Paragraph) continue;
+        auto p = serialize_paragraph_xml(doc, child);
+        if (!p) return p.error();
+        out += p.value();
+    }
+    out += "</w:tc>";
+    return out;
+}
+
+/// 序列化一行（含 w:trPr 与子单元格）
+base::Result<std::string> serialize_row_xml(const model::Document& doc, NodeId row_id) {
+    const auto* row = doc.node(row_id);
+    if (row == nullptr || row->kind() != NodeKind::TableRow) {
+        return Error::make(ErrorCode::InvalidArgument, "synthetic row is not a TableRow");
+    }
+    std::string trpr;
+    if (const auto* v = row->properties().get_as<std::string>("fo:height")) {
+        trpr += "<w:trHeight w:val=\"" + encode_xml_attr(*v) + "\"/>";
+    }
+    if (row->properties().contains("table:header-row")) trpr += "<w:tblHeader/>";
+    std::string out = "<w:tr>";
+    if (!trpr.empty()) out += "<w:trPr>" + trpr + "</w:trPr>";
+    for (const auto child : row->children()) {
+        const auto* n = doc.node(child);
+        if (n == nullptr || n->kind() != NodeKind::TableCell) continue;
+        auto c = serialize_cell_xml(doc, child);
+        if (!c) return c.error();
+        out += c.value();
+    }
+    out += "</w:tr>";
+    return out;
+}
+
 /// 深度优先前序收集 Modelled 子树中的 Run 节点
 void collect_runs(const model::Document& doc, NodeId id,
                   std::vector<NodeId>& out, bool& ok) {
@@ -279,6 +332,196 @@ base::Result<ByteBuffer> apply_patches(std::string_view sv, std::vector<BytePatc
 }
 
 /// 从 span 原始字节 + 当前 UDM 子树生成完整字节补丁
+base::Result<std::string> cell_property_xml(std::string_view key, std::string_view value) {
+    if (key == "fo:width") return "<w:tcW w:w=\"" + encode_xml_attr(value) + "\"/>";
+    if (key == "table:column-span") {
+        return "<w:gridSpan w:val=\"" + encode_xml_attr(value) + "\"/>";
+    }
+    if (key == "table:row-merge") {
+        return value == "restart" ? std::string{"<w:vMerge w:val=\"restart\"/>"}
+                                  : std::string{"<w:vMerge/>"};
+    }
+    return Error::make(ErrorCode::UnsupportedFormat,
+                       "unsupported table cell property: " + std::string(key));
+}
+
+std::string_view cell_property_tag(std::string_view key) {
+    if (key == "fo:width") return "w:tcW";
+    if (key == "table:column-span") return "w:gridSpan";
+    if (key == "table:row-merge") return "w:vMerge";
+    return {};
+}
+
+/// 针对单元格 w:tcPr 的属性补丁（替换已有元素或插入新元素）
+base::Result<void> collect_cell_property_patches(std::string_view sv,
+                                                 const XmlScanResult& scan,
+                                                 const XmlElementSpan& tc,
+                                                 const model::DocumentNode& cell,
+                                                 std::vector<BytePatch>& patches) {
+    const XmlElementSpan* tcpr = nullptr;
+    std::vector<XmlElementSpan> tcpr_children;
+    for (const auto& c : xml_direct_children(scan, tc)) {
+        if (c.name == "w:tcPr") {
+            tcpr = &c;
+            tcpr_children = xml_direct_children(scan, c);
+            break;
+        }
+    }
+    constexpr std::array<std::string_view, 3> kKeys = {
+        "fo:width", "table:column-span", "table:row-merge"};
+    std::string missing;
+    for (const auto key : kKeys) {
+        const auto* p = cell.properties().get(key);
+        if (p == nullptr) continue;
+        const auto value = property_as_string(*p);
+        auto elem = cell_property_xml(key, value);
+        if (!elem) return elem.error();
+        const auto tag = cell_property_tag(key);
+        const XmlElementSpan* existing = nullptr;
+        for (const auto& c : tcpr_children) {
+            if (c.name == tag) { existing = &c; break; }
+        }
+        if (existing != nullptr) {
+            const std::string_view current = sv.substr(existing->begin,
+                                                       existing->end - existing->begin);
+            if (current != elem.value()) {
+                patches.push_back(BytePatch{PatchKind::Replace, existing->begin,
+                                            existing->end, elem.value()});
+            }
+        } else {
+            missing += elem.value();
+        }
+    }
+    if (!missing.empty()) {
+        if (tcpr != nullptr) {
+            const std::size_t at = tcpr_children.empty() ? tcpr->open_tag_end
+                                                         : tcpr_children.back().end;
+            patches.push_back(BytePatch{PatchKind::Insert, at, at, missing});
+        } else {
+            patches.push_back(BytePatch{PatchKind::Insert, tc.open_tag_end,
+                                        tc.open_tag_end, "<w:tcPr>" + missing + "</w:tcPr>"});
+        }
+    }
+    return {};
+}
+
+/// 生成表格结构补丁（行/单元格增删与 w:tcPr 属性），返回是否发生了结构变更
+base::Result<bool> collect_table_structural_patches(std::string_view sv,
+                                                    const XmlScanResult& scan,
+                                                    const model::Document& doc,
+                                                    NodeId table_id,
+                                                    std::vector<BytePatch>& patches) {
+    const auto* table = doc.node(table_id);
+    if (table == nullptr || table->kind() != NodeKind::Table) {
+        return Error::make(ErrorCode::InvalidArgument, "span owner is not a Table");
+    }
+    std::vector<XmlElementSpan> xml_rows;
+    for (const auto& e : scan.elements) {
+        if (e.name == "w:tr") xml_rows.push_back(e);
+    }
+    std::vector<NodeId> udm_rows;
+    std::map<std::int64_t, NodeId> anchored_rows;
+    for (const auto rid : table->children()) {
+        const auto* r = doc.node(rid);
+        if (r == nullptr || r->kind() != NodeKind::TableRow ||
+            r->state() != NodeState::Modelled) continue;
+        udm_rows.push_back(rid);
+        if (const auto* idx = r->properties().get_as<std::int64_t>("xml:row-index")) {
+            if (*idx >= 0 && static_cast<std::size_t>(*idx) < xml_rows.size()) {
+                anchored_rows[*idx] = rid;
+            }
+        }
+    }
+    const bool row_changed = anchored_rows.size() != xml_rows.size() ||
+                             anchored_rows.size() != udm_rows.size();
+
+    // 内容起始点：跳过 w:tblPr / w:tblGrid，用于整表无保留行时的新行插入
+    std::size_t table_content_start = 0;
+    for (const auto& e : scan.elements) {
+        if (e.depth == 0 && !e.self_closing) {
+            table_content_start = e.open_tag_end;
+            for (const auto& c : xml_direct_children(scan, e)) {
+                if (c.name == "w:tblPr" || c.name == "w:tblGrid") {
+                    table_content_start = c.end;
+                }
+            }
+            break;
+        }
+    }
+
+    bool structural = row_changed;
+    std::size_t last_kept_row_end = table_content_start;
+    for (const auto rid : udm_rows) {
+        const auto* row = doc.node(rid);
+        const auto* row_idx = row->properties().get_as<std::int64_t>("xml:row-index");
+        if (row_idx == nullptr || *row_idx < 0 ||
+            static_cast<std::size_t>(*row_idx) >= xml_rows.size()) {
+            auto serialized = serialize_row_xml(doc, rid);
+            if (!serialized) return serialized.error();
+            patches.push_back(BytePatch{PatchKind::Insert, last_kept_row_end,
+                                        last_kept_row_end, serialized.value()});
+            continue;
+        }
+        const auto& xr = xml_rows[static_cast<std::size_t>(*row_idx)];
+        const auto udm_cells = row->children();
+        std::vector<XmlElementSpan> xml_cells;
+        for (const auto& c : xml_direct_children(scan, xr)) {
+            if (c.name == "w:tc") xml_cells.push_back(c);
+        }
+        std::map<std::int64_t, NodeId> anchored_cells;
+        std::vector<NodeId> ordered_cells;
+        for (const auto cid : udm_cells) {
+            const auto* cell = doc.node(cid);
+            if (cell == nullptr || cell->kind() != NodeKind::TableCell ||
+                cell->state() != NodeState::Modelled) continue;
+            ordered_cells.push_back(cid);
+            if (const auto* ci = cell->properties().get_as<std::int64_t>("xml:cell-index")) {
+                if (*ci >= 0 && static_cast<std::size_t>(*ci) < xml_cells.size()) {
+                    anchored_cells[*ci] = cid;
+                }
+            }
+        }
+        if (anchored_cells.size() != xml_cells.size() ||
+            anchored_cells.size() != ordered_cells.size()) {
+            structural = true;
+        }
+        std::size_t row_content_start = xr.open_tag_end;
+        for (const auto& c : xml_direct_children(scan, xr)) {
+            if (c.name == "w:trPr") row_content_start = c.end;
+        }
+        std::size_t last_kept_cell_end = row_content_start;
+        for (const auto cid : ordered_cells) {
+            const auto* cell = doc.node(cid);
+            const auto* ci = cell->properties().get_as<std::int64_t>("xml:cell-index");
+            if (ci == nullptr || *ci < 0 || static_cast<std::size_t>(*ci) >= xml_cells.size()) {
+                auto serialized = serialize_cell_xml(doc, cid);
+                if (!serialized) return serialized.error();
+                patches.push_back(BytePatch{PatchKind::Insert, last_kept_cell_end,
+                                            last_kept_cell_end, serialized.value()});
+                continue;
+            }
+            const auto& xc = xml_cells[static_cast<std::size_t>(*ci)];
+            auto pr = collect_cell_property_patches(sv, scan, xc, *cell, patches);
+            if (!pr) return pr.error();
+            last_kept_cell_end = xc.end;
+        }
+        for (std::size_t xi = 0; xi < xml_cells.size(); ++xi) {
+            if (anchored_cells.find(static_cast<std::int64_t>(xi)) == anchored_cells.end()) {
+                patches.push_back(BytePatch{PatchKind::Delete, xml_cells[xi].begin,
+                                            xml_cells[xi].end, ""});
+            }
+        }
+        last_kept_row_end = xr.end;
+    }
+    for (std::size_t xi = 0; xi < xml_rows.size(); ++xi) {
+        if (anchored_rows.find(static_cast<std::int64_t>(xi)) == anchored_rows.end()) {
+            patches.push_back(BytePatch{PatchKind::Delete, xml_rows[xi].begin,
+                                        xml_rows[xi].end, ""});
+        }
+    }
+    return structural;
+}
+
 base::Result<ByteBuffer> patch_modelled_span(const DocumentSpan& span,
                                              const ByteBuffer& original_xml,
                                              const model::Document& doc) {
@@ -347,10 +590,19 @@ base::Result<ByteBuffer> patch_modelled_span(const DocumentSpan& span,
     }
 
     std::vector<BytePatch> patches;
+    bool structural_changed = false;
+    if (owner->kind() == NodeKind::Table) {
+        auto structural = collect_table_structural_patches(
+            sv, scan.value(), doc, span.node_id, patches);
+        if (!structural) return structural.error();
+        structural_changed = structural.value();
+    }
     for (std::size_t xi = 0; xi < n; ++xi) {
         if (!xml_to_udm[xi].has_value()) {
-            const auto& r = xml_runs.value()[xi].el;
-            patches.push_back(BytePatch{PatchKind::Delete, r.begin, r.end, ""});
+            if (!structural_changed) {
+                const auto& r = xml_runs.value()[xi].el;
+                patches.push_back(BytePatch{PatchKind::Delete, r.begin, r.end, ""});
+            }
         } else {
             auto pr = collect_run_patches(
                 sv, xml_runs.value()[xi],
@@ -375,7 +627,7 @@ base::Result<ByteBuffer> patch_modelled_span(const DocumentSpan& span,
             flush_pending();
             insert_at = xml_runs.value()[udm_to_xml[i].value()].el.end;
             has_anchor = true;
-        } else {
+        } else if (!structural_changed) {
             auto serialized = serialize_run(*doc.node(udm_runs[i]));
             if (!serialized) return serialized.error();
             if (!has_anchor) {
@@ -730,6 +982,189 @@ base::Result<void> DocxEditor::erase_paragraph(NodeId para_id) {
     rebuild_span_map(result_.spans, node_to_span_);
     --result_.stats.modelled_paragraphs;
     result_.stats.modelled_runs -= run_count;
+    return {};
+}
+
+base::Result<NodeId> DocxEditor::modelled_table(std::size_t index) const {
+    std::vector<NodeId> tables;
+    struct Walk {
+        static void go(const model::Document& doc, NodeId id, std::vector<NodeId>& out) {
+            const auto* n = doc.node(id);
+            if (n == nullptr) return;
+            if (n->kind() == NodeKind::Table && n->state() == NodeState::Modelled) out.push_back(id);
+            for (const auto c : n->children()) go(doc, c, out);
+        }
+    };
+    Walk::go(result_.document, result_.document.root(), tables);
+    if (index >= tables.size()) {
+        return Error::make(ErrorCode::NotFound, "modelled table index out of range");
+    }
+    return tables[index];
+}
+
+base::Result<NodeId> DocxEditor::row_at(NodeId table_id, std::size_t index) const {
+    const auto* table = result_.document.node(table_id);
+    if (table == nullptr) return Error::make(ErrorCode::NotFound, "table node not found");
+    std::size_t seen = 0;
+    for (const auto child : table->children()) {
+        const auto* n = result_.document.node(child);
+        if (n != nullptr && n->kind() == NodeKind::TableRow) {
+            if (seen == index) return child;
+            ++seen;
+        }
+    }
+    return Error::make(ErrorCode::NotFound, "row index out of range");
+}
+
+base::Result<NodeId> DocxEditor::cell_at(NodeId row_id, std::size_t index) const {
+    const auto* row = result_.document.node(row_id);
+    if (row == nullptr) return Error::make(ErrorCode::NotFound, "row node not found");
+    std::size_t seen = 0;
+    for (const auto child : row->children()) {
+        const auto* n = result_.document.node(child);
+        if (n != nullptr && n->kind() == NodeKind::TableCell) {
+            if (seen == index) return child;
+            ++seen;
+        }
+    }
+    return Error::make(ErrorCode::NotFound, "cell index out of range");
+}
+
+base::Result<NodeId> DocxEditor::insert_row(NodeId table_id, std::size_t row_index,
+                                            std::size_t cell_count) {
+    const auto* table = result_.document.node(table_id);
+    if (table == nullptr) return Error::make(ErrorCode::NotFound, "table node not found");
+    if (table->kind() != NodeKind::Table || table->state() != NodeState::Modelled) {
+        return Error::make(ErrorCode::PreservedOnly, "table is not modelled");
+    }
+    const auto span_opt = find_span_owner(result_.document, table_id, node_to_span_);
+    if (!span_opt) return Error::make(ErrorCode::PreservedOnly, "table has no modellable span");
+
+    const auto row_id = result_.document.create_node(NodeKind::TableRow);
+    if (!row_id) return row_id.error();
+    for (std::size_t i = 0; i < cell_count; ++i) {
+        const auto cell_id = result_.document.create_node(NodeKind::TableCell);
+        if (!cell_id) { (void)result_.document.erase(row_id.value()); return cell_id.error(); }
+        const auto para_id = result_.document.create_node(NodeKind::Paragraph);
+        if (!para_id) { (void)result_.document.erase(row_id.value()); return para_id.error(); }
+        (void)result_.document.append(cell_id.value(), para_id.value());
+        (void)result_.document.append(row_id.value(), cell_id.value());
+    }
+    auto inserted = result_.document.insert(table_id, row_index, row_id.value());
+    if (!inserted) {
+        (void)result_.document.erase(row_id.value());
+        return inserted.error();
+    }
+    const auto regen = regenerate_span(*span_opt);
+    if (!regen) {
+        (void)result_.document.erase(row_id.value());
+        (void)regenerate_span(*span_opt);
+        return regen.error();
+    }
+    ++result_.stats.modelled_rows;
+    result_.stats.modelled_cells += cell_count;
+    result_.stats.modelled_paragraphs += cell_count;
+    return row_id.value();
+}
+
+base::Result<void> DocxEditor::erase_row(NodeId row_id) {
+    const auto* row = result_.document.node(row_id);
+    if (row == nullptr) return Error::make(ErrorCode::NotFound, "row node not found");
+    if (row->kind() != NodeKind::TableRow) {
+        return Error::make(ErrorCode::InvalidArgument, "node is not a TableRow");
+    }
+    const auto span_opt = find_span_owner(result_.document, row_id, node_to_span_);
+    if (!span_opt) return Error::make(ErrorCode::PreservedOnly, "row has no modellable span");
+    std::size_t cells = 0;
+    for (const auto child : row->children()) {
+        const auto* n = result_.document.node(child);
+        if (n != nullptr && n->kind() == NodeKind::TableCell) ++cells;
+    }
+    auto erased = result_.document.erase(row_id);
+    if (!erased) return erased.error();
+    const auto regen = regenerate_span(*span_opt);
+    if (!regen) { (void)regenerate_span(*span_opt); return regen.error(); }
+    --result_.stats.modelled_rows;
+    result_.stats.modelled_cells -= cells;
+    result_.stats.modelled_paragraphs -= cells;
+    return {};
+}
+
+base::Result<NodeId> DocxEditor::insert_cell(NodeId row_id, std::size_t cell_index,
+                                             std::string_view text) {
+    const auto* row = result_.document.node(row_id);
+    if (row == nullptr) return Error::make(ErrorCode::NotFound, "row node not found");
+    if (row->kind() != NodeKind::TableRow || row->state() != NodeState::Modelled) {
+        return Error::make(ErrorCode::PreservedOnly, "row is not modelled");
+    }
+    const auto span_opt = find_span_owner(result_.document, row_id, node_to_span_);
+    if (!span_opt) return Error::make(ErrorCode::PreservedOnly, "row has no modellable span");
+    const auto cell_id = result_.document.create_node(NodeKind::TableCell);
+    if (!cell_id) return cell_id.error();
+    const auto para_id = result_.document.create_node(NodeKind::Paragraph);
+    if (!para_id) { (void)result_.document.erase(cell_id.value()); return para_id.error(); }
+    const auto run_id = result_.document.create_node(NodeKind::Run);
+    if (!run_id) { (void)result_.document.erase(cell_id.value()); return run_id.error(); }
+    (void)result_.document.node(run_id.value())->set_property("text", std::string{text});
+    (void)result_.document.append(para_id.value(), run_id.value());
+    (void)result_.document.append(cell_id.value(), para_id.value());
+    auto inserted = result_.document.insert(row_id, cell_index, cell_id.value());
+    if (!inserted) {
+        (void)result_.document.erase(cell_id.value());
+        return inserted.error();
+    }
+    const auto regen = regenerate_span(*span_opt);
+    if (!regen) {
+        (void)result_.document.erase(cell_id.value());
+        (void)regenerate_span(*span_opt);
+        return regen.error();
+    }
+    ++result_.stats.modelled_cells;
+    ++result_.stats.modelled_paragraphs;
+    ++result_.stats.modelled_runs;
+    return cell_id.value();
+}
+
+base::Result<void> DocxEditor::erase_cell(NodeId cell_id) {
+    const auto* cell = result_.document.node(cell_id);
+    if (cell == nullptr) return Error::make(ErrorCode::NotFound, "cell node not found");
+    if (cell->kind() != NodeKind::TableCell) {
+        return Error::make(ErrorCode::InvalidArgument, "node is not a TableCell");
+    }
+    const auto span_opt = find_span_owner(result_.document, cell_id, node_to_span_);
+    if (!span_opt) return Error::make(ErrorCode::PreservedOnly, "cell has no modellable span");
+    auto erased = result_.document.erase(cell_id);
+    if (!erased) return erased.error();
+    const auto regen = regenerate_span(*span_opt);
+    if (!regen) { (void)regenerate_span(*span_opt); return regen.error(); }
+    --result_.stats.modelled_cells;
+    --result_.stats.modelled_paragraphs;
+    return {};
+}
+
+base::Result<void> DocxEditor::set_cell_property(NodeId cell_id, std::string_view key,
+                                                 PropertyValue value) {
+    auto* cell = result_.document.node(cell_id);
+    if (cell == nullptr) return Error::make(ErrorCode::NotFound, "cell node not found");
+    if (cell->kind() != NodeKind::TableCell) {
+        return Error::make(ErrorCode::InvalidArgument, "node is not a TableCell");
+    }
+    const auto value_str = property_as_string(value);
+    const auto supported = cell_property_xml(key, value_str);
+    if (!supported) return supported.error();
+    const auto span_opt = find_span_owner(result_.document, cell_id, node_to_span_);
+    if (!span_opt) return Error::make(ErrorCode::PreservedOnly, "cell has no modellable span");
+    const auto* old_prop = cell->properties().get(key);
+    const bool had = old_prop != nullptr;
+    const PropertyValue old_value = had ? *old_prop : PropertyValue{std::string{}};
+    cell->set_property(std::string{key}, std::move(value));
+    const auto regen = regenerate_span(*span_opt);
+    if (!regen) {
+        if (had) cell->set_property(std::string{key}, old_value);
+        else cell->properties().erase(key);
+        (void)regenerate_span(*span_opt);
+        return regen.error();
+    }
     return {};
 }
 

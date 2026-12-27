@@ -23,7 +23,7 @@ compatibility and "offline by construction" as a hard constraint across the enti
 - ✅ Interfaces and minimal compilable implementations for `aster_base` / `aster_model` / `aster_format` / `aster_formula` / `aster_layout` / `aster_render` / `aster_edit` / `aster_font` / `aster_platform`
 - ✅ Preserve Bag tri-state fidelity carrier and read-only enforcement for `Preserved` nodes
 - ✅ Minimal Excel 1900 date system (including the 1900-02-29 compatibility bug), 15 significant digits, and error propagation
-- ✅ Headless CLI `asterc` (`opc-inspect` / `opc-roundtrip` / `docx-import` / `docx-roundtrip` / `docx-set-text` / `docx-insert-run` / `docx-erase-run` / `docx-set-run-style` / `docx-insert-paragraph` / `docx-erase-paragraph`), 747 unit-test assertions, offline symbol audit, and `unshare -n` CI
+- ✅ Headless CLI `asterc` (`opc-inspect` / `opc-roundtrip` / `docx-import` / `docx-roundtrip` / `docx-set-text` / `docx-insert-run` / `docx-erase-run` / `docx-set-run-style` / `docx-insert-paragraph` / `docx-erase-paragraph` / `docx-table-edit`), 848 unit-test assertions, offline symbol audit, and `unshare -n` CI
 - ✅ Vendored miniz 2.2.0 (MIT), real C++ OPC/ZIP unpack and repack, and the `tools/compatcheck` round-trip fidelity framework
 - ✅ XML byte-span scanner and UDM v1 conservative docx importer: whitelisted paragraphs/runs and table trees (`Table → TableRow → TableCell → Paragraph`) are `Modelled`; unknown elements demote the entire top-level element to read-only `Preserved` with original bytes in the Preserve Bag; spans cover 100% of original bytes and `Dropped` is always 0
 - ✅ Incremental re-serializer `DocxEditor`: using `(xml:para-index, xml:run-index)` composite anchors, every change regenerates the complete patch list from original bytes and the current UDM subtree — text replacement, Run style property updates, and Run insertion/deletion — marking only the target span dirty and writing all other bytes and OPC parts back verbatim; unsupported operations and Preserved edits are explicitly rejected and rolled back
@@ -37,4 +37,5 @@ Not yet delivered (Phase 1+):
 - ⬜ Qt 6.12 LTS and the pluggable UI skeleton (Qt window skeleton in place; command bus pending)
 - ⬜ Real HarfBuzz + ICU + FreeType backend for the unified font stack
 - ⬜ IPC framework and crash isolation for document worker processes
-- ⬜ Full OOXML codecs (revisions, comments, nested tables, complex headers/footers), table-level structural editing (row/cell insertion and merging), in-table paragraph editing, and 100-document real-corpus round-trip validation
+- ✅ **Table-level structural editing**: `(xml:row-index, xml:cell-index)` anchors on `TableRow` / `TableCell` allow row/cell insertion/deletion and `w:tcPr` property updates (`w:gridSpan`, `w:vMerge`, `w:tcW`); structural patches and Run content patches are merged in one original-byte coordinate system
+- ⬜ Full OOXML codecs (revisions, comments, nested tables, complex headers/footers), in-table paragraph structural editing, and 100-document real-corpus round-trip validation

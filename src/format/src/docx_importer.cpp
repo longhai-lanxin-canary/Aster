@@ -212,6 +212,7 @@ std::optional<NodeId> model_table(std::string_view sv, const XmlScanResult& scan
     const auto table_id = doc.create_node(NodeKind::Table);
     if (!table_id) return std::nullopt;
     auto* table_node = doc.node(table_id.value());
+    std::size_t row_index = 0;
 
     for (const auto& child : xml_direct_children(scan, tbl)) {
         if (child.name == "w:tblPr") {
@@ -241,6 +242,8 @@ std::optional<NodeId> model_table(std::string_view sv, const XmlScanResult& scan
             const auto row_id = doc.create_node(NodeKind::TableRow);
             if (!row_id) return std::nullopt;
             auto* row_node = doc.node(row_id.value());
+            row_node->set_property("xml:row-index", static_cast<std::int64_t>(row_index));
+            std::size_t cell_index = 0;
 
             for (const auto& rc : xml_direct_children(scan, child)) {
                 if (rc.name == "w:trPr") {
@@ -260,6 +263,9 @@ std::optional<NodeId> model_table(std::string_view sv, const XmlScanResult& scan
                 const auto cell_id = doc.create_node(NodeKind::TableCell);
                 if (!cell_id) return std::nullopt;
                 auto* cell_node = doc.node(cell_id.value());
+                cell_node->set_property("xml:row-index", static_cast<std::int64_t>(row_index));
+                cell_node->set_property("xml:cell-index",
+                                        static_cast<std::int64_t>(cell_index++));
                 for (const auto& cc : xml_direct_children(scan, rc)) {
                     if (cc.name == "w:tcPr") {
                         for (const auto& p : xml_direct_children(scan, cc)) {
@@ -289,6 +295,7 @@ std::optional<NodeId> model_table(std::string_view sv, const XmlScanResult& scan
             }
             (void)doc.append(table_id.value(), row_id.value());
             ++stats.modelled_rows;
+            ++row_index;
         }
     }
 

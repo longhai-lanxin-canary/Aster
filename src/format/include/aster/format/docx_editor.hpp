@@ -62,6 +62,27 @@ public:
     /// 删除指定 Modelled 顶层段落（含其全部 Run），对应 span 写回空字节
     base::Result<void> erase_paragraph(base::NodeId para_id);
 
+    /// 按文档顺序获取第 index 个 Modelled 表格
+    base::Result<base::NodeId> modelled_table(std::size_t index) const;
+    /// 获取表格中第 index 个 TableRow
+    base::Result<base::NodeId> row_at(base::NodeId table_id, std::size_t index) const;
+    /// 获取行中第 index 个 TableCell
+    base::Result<base::NodeId> cell_at(base::NodeId row_id, std::size_t index) const;
+
+    /// 在表格第 row_index 行之前插入一行，含 cell_count 个空单元格
+    base::Result<base::NodeId> insert_row(base::NodeId table_id, std::size_t row_index,
+                                          std::size_t cell_count);
+    /// 删除指定表格行
+    base::Result<void> erase_row(base::NodeId row_id);
+    /// 在行内第 cell_index 个单元格之前插入单元格，含一个 Run
+    base::Result<base::NodeId> insert_cell(base::NodeId row_id, std::size_t cell_index,
+                                           std::string_view text);
+    /// 删除指定单元格
+    base::Result<void> erase_cell(base::NodeId cell_id);
+    /// 修改单元格属性（table:column-span / table:row-merge / fo:width）
+    base::Result<void> set_cell_property(base::NodeId cell_id, std::string_view key,
+                                         model::PropertyValue value);
+
     /// 修改指定 Modelled 段落的首个 Run 文本（便捷入口）
     base::Result<void> set_paragraph_text(base::NodeId para_id, std::string_view new_text);
 

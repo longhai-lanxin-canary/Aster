@@ -62,6 +62,9 @@ jobs:
           ./build/tools/asterc/asterc docx-insert-paragraph /tmp/aster-e2e.docx 1 "Inserted paragraph" /tmp/aster-e2e.para.docx
           ./build/tools/asterc/asterc docx-erase-paragraph /tmp/aster-e2e.docx 1 /tmp/aster-e2e.paraerase.docx
           ./build/tools/asterc/asterc docx-import /tmp/aster-e2e.para.docx
+          ./build/tools/asterc/asterc docx-table-edit /tmp/aster-e2e.docx 0 insert-row 1 2 /tmp/aster-e2e.tbl.docx
+          ./build/tools/asterc/asterc docx-table-edit /tmp/aster-e2e.docx 0 set-cell-span 0 0 2 /tmp/aster-e2e.tblspan.docx
+          ./build/tools/asterc/asterc docx-import /tmp/aster-e2e.tbl.docx
 
   desktop-ui:
     name: Qt6 桌面外壳 (ubuntu-24.04)

@@ -54,7 +54,14 @@ void print_help() {
         "  asterc docx-insert-paragraph <file.docx> <para-index> <text> <out.docx>\n"
         "  asterc docx-erase-paragraph <file.docx> <para-index> <out.docx>\n"
         "                                     Paragraph-level editing: insert before / delete a\n"
-        "                                     top-level Modelled paragraph\n",
+        "                                     top-level Modelled paragraph\n"
+        "  asterc docx-table-edit <file.docx> <table-index> <op> [args...] <out.docx>\n"
+        "                                     Table-level structural editing:\n"
+        "                                       insert-row <row-index> <cell-count>\n"
+        "                                       erase-row <row-index>\n"
+        "                                       insert-cell <row-index> <cell-index> <text>\n"
+        "                                       erase-cell <row-index> <cell-index>\n"
+        "                                       set-cell-span <row-index> <cell-index> <span>\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -503,6 +510,120 @@ int docx_run_edit(std::string_view path, std::size_t para_index,
     return unchanged == editor.result().package.part_count() - dirty_parts.size() ? 0 : 1;
 }
 
+/// Table-level structural editing: insert/erase rows and cells, set column span
+int docx_table_edit(std::string_view path, std::size_t table_index,
+                    std::string_view op, const std::vector<std::string>& args,
+                    std::string_view output) {
+    aster::platform::install_offline_guard();
+    aster::base::ByteBuffer bytes;
+    if (!read_file(path, bytes)) {
+        std::fprintf(stderr, "无法读取文件: %.*s\n", static_cast<int>(path.size()), path.data());
+        return 1;
+    }
+    auto imported = aster::format::import_docx(
+        aster::base::ByteView{bytes.data(), bytes.size()});
+    if (!imported) {
+        std::fprintf(stderr, "docx 导入失败: %s\n", imported.error().message.c_str());
+        return 1;
+    }
+    aster::format::DocxEditor editor{std::move(imported.value())};
+    const auto table = editor.modelled_table(table_index);
+    if (!table) {
+        std::fprintf(stderr, "找不到第 %zu 个 Modelled 表格: %s\n",
+                     table_index, table.error().message.c_str());
+        return 1;
+    }
+    std::size_t ri = 0;
+    if (!args.empty() && !parse_index(args[0].c_str(), ri)) {
+        std::fprintf(stderr, "invalid row index: %s\n", args[0].c_str());
+        return 2;
+    }
+    std::size_t ci = 0;
+    if (args.size() > 1 && op != "insert-row" && !parse_index(args[1].c_str(), ci)) {
+        std::fprintf(stderr, "invalid cell index: %s\n", args[1].c_str());
+        return 2;
+    }
+    aster::base::Result<void> result;
+    if (op == "insert-row") {
+        std::size_t count = 0;
+        if (args.size() < 2 || !parse_index(args[1].c_str(), count)) {
+            std::fprintf(stderr, "usage: insert-row <row-index> <cell-count>\n");
+            return 2;
+        }
+        auto r = editor.insert_row(table.value(), ri, count);
+        if (!r) { std::fprintf(stderr, "insert-row failed: %s\n", r.error().message.c_str()); return 1; }
+    } else if (op == "erase-row") {
+        const auto row = editor.row_at(table.value(), ri);
+        if (!row) { std::fprintf(stderr, "row not found: %s\n", row.error().message.c_str()); return 1; }
+        result = editor.erase_row(row.value());
+    } else if (op == "insert-cell") {
+        if (args.size() < 3) { std::fprintf(stderr, "usage: insert-cell <row-index> <cell-index> <text>\n"); return 2; }
+        const auto row = editor.row_at(table.value(), ri);
+        if (!row) { std::fprintf(stderr, "row not found: %s\n", row.error().message.c_str()); return 1; }
+        auto c = editor.insert_cell(row.value(), ci, args[2]);
+        if (!c) { std::fprintf(stderr, "insert-cell failed: %s\n", c.error().message.c_str()); return 1; }
+    } else if (op == "erase-cell") {
+        const auto row = editor.row_at(table.value(), ri);
+        if (!row) { std::fprintf(stderr, "row not found: %s\n", row.error().message.c_str()); return 1; }
+        const auto cell = editor.cell_at(row.value(), ci);
+        if (!cell) { std::fprintf(stderr, "cell not found: %s\n", cell.error().message.c_str()); return 1; }
+        result = editor.erase_cell(cell.value());
+    } else if (op == "set-cell-span") {
+        if (args.size() < 3) { std::fprintf(stderr, "usage: set-cell-span <row-index> <cell-index> <span>\n"); return 2; }
+        const auto row = editor.row_at(table.value(), ri);
+        if (!row) { std::fprintf(stderr, "row not found: %s\n", row.error().message.c_str()); return 1; }
+        const auto cell = editor.cell_at(row.value(), ci);
+        if (!cell) { std::fprintf(stderr, "cell not found: %s\n", cell.error().message.c_str()); return 1; }
+        result = editor.set_cell_property(cell.value(), "table:column-span",
+                                          aster::model::PropertyValue{args[2]});
+    } else {
+        std::fprintf(stderr, "unknown table op: %.*s\n",
+                     static_cast<int>(op.size()), op.data());
+        return 2;
+    }
+    if (!result) {
+        std::fprintf(stderr, "table edit failed: %s\n", result.error().message.c_str());
+        return 1;
+    }
+    const auto saved = editor.save();
+    if (!saved) {
+        std::fprintf(stderr, "保存失败: %s\n", saved.error().message.c_str());
+        return 1;
+    }
+    if (!write_file(output,
+            aster::base::ByteView{saved.value().data(), saved.value().size()})) {
+        std::fprintf(stderr, "无法写出文件: %.*s\n",
+                     static_cast<int>(output.size()), output.data());
+        return 1;
+    }
+    const auto out_pkg = aster::format::default_opc_container().unpack(
+        aster::base::ByteView{saved.value().data(), saved.value().size()});
+    if (!out_pkg) return 1;
+    std::vector<std::string> dirty_parts;
+    for (const auto& s : editor.result().spans) {
+        if (s.patched_bytes.has_value() &&
+            std::find(dirty_parts.begin(), dirty_parts.end(), s.part_name) == dirty_parts.end()) {
+            dirty_parts.push_back(s.part_name);
+        }
+    }
+    std::size_t unchanged = 0;
+    for (const auto* a : editor.result().package.ordered_parts()) {
+        const auto* b = out_pkg.value().part(a->name);
+        const bool dirty = std::find(dirty_parts.begin(), dirty_parts.end(), a->name) !=
+                           dirty_parts.end();
+        if (!dirty && b != nullptr && a->bytes == b->bytes) ++unchanged;
+    }
+    std::printf("docx-table-edit (%.*s): table %zu -> %.*s\n",
+                static_cast<int>(op.size()), op.data(), table_index,
+                static_cast<int>(output.size()), output.data());
+    std::printf("  dirty spans     : %zu / %zu\n",
+                editor.dirty_span_count(), editor.result().spans.size());
+    for (const auto& name : dirty_parts) std::printf("  dirty part      : %s\n", name.c_str());
+    std::printf("  未改动部件       : %zu/%zu 字节级等价\n",
+                unchanged, editor.result().package.part_count() - dirty_parts.size());
+    return unchanged == editor.result().package.part_count() - dirty_parts.size() ? 0 : 1;
+}
+
 int offline_check() {
     const auto status = aster::platform::install_offline_guard();
     const bool ok = status == aster::platform::OfflineGuardStatus::Installed ||
@@ -644,6 +765,17 @@ int main(int argc, char* argv[]) {
             return 2;
         }
         return docx_run_edit(argv[2], pi, 0, "erase-paragraph", "", "", argv[4]);
+    }
+    if (cmd == "docx-table-edit") {
+        if (argc < 7) { print_help(); return 2; }
+        std::size_t ti = 0;
+        if (!parse_index(argv[3], ti)) {
+            std::fprintf(stderr, "invalid table index: %s\n", argv[3]);
+            return 2;
+        }
+        std::vector<std::string> args;
+        for (int i = 5; i < argc - 1; ++i) args.emplace_back(argv[i]);
+        return docx_table_edit(argv[2], ti, argv[4], args, argv[argc - 1]);
     }
     std::fprintf(stderr, "unknown command: %.*s (use --help)\n",
                  static_cast<int>(cmd.size()), cmd.data());

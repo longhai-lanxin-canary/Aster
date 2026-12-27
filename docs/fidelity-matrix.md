@@ -15,11 +15,12 @@ Code-level enforcement: calling `set_property()` on a `NodeState::Preserved` nod
 `ErrorCode::PreservedOnly` (see `src/model` and `tests/unit/model_test.cpp`). `DocxEditor` generates
 minimal byte patches using `(xml:para-index, xml:run-index)` composite anchors — supporting text
 replacement, Run style property updates, Run insertion/deletion, and top-level paragraph
-insertion/deletion via zero-length synthetic spans / empty patches. Unsupported style keys,
-paragraph-level operations on non-top-level paragraphs, and operations on Preserved nodes return
-`UnsupportedFormat` / `PreservedOnly` and roll back the UDM
+insertion/deletion via zero-length synthetic spans / empty patches, and table row/cell
+insertion/deletion plus cell merge attributes via `(xml:row-index, xml:cell-index)` anchors.
+Unsupported style keys, paragraph-level operations on non-top-level paragraphs, and operations on
+Preserved nodes return `UnsupportedFormat` / `PreservedOnly` and roll back the UDM
 (see `tests/unit/docx_structural_test.cpp`, `tests/unit/docx_paragraph_test.cpp`,
-`tests/unit/docx_edit_test.cpp`, `tests/unit/docx_table_test.cpp`).
+`tests/unit/docx_table_structural_test.cpp`, `tests/unit/docx_edit_test.cpp`, `tests/unit/docx_table_test.cpp`).
 
 ## Four Layers of Compatibility Defence
 
