@@ -727,7 +727,7 @@ int lan_repack(const char* out_dir, const char* out_pack) {
     }
     std::printf("lan-repack: PASS (%s)\n", out_pack);
     std::printf("  parts           : %zu OPC parts, %zu manifest + %zu CAS chunks\n",
-                check.value().manifest.parts.size(), 1UL, count);
+                check.value().manifest.parts.size(), std::size_t{1}, count);
     std::printf("  verified        : every chunk and every part SHA-256\n");
     return 0;
 }
