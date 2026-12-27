@@ -35,13 +35,14 @@ public:
 private:
     HttpResponse on_prepare(const HttpRequest& request);
     HttpResponse on_chunk(const HttpRequest& request);
-    bool store_chunk(std::string_view hash, std::string_view bytes);
+    bool store_chunk(std::string_view hash, std::string_view bytes, bool manifest);
     bool write_received_manifest();
 
     std::string alias_;
     std::string fingerprint_;
     std::string out_dir_;
     std::string session_id_;
+    std::string manifest_hash_;
     SyncSession session_;
     LanServerStats stats_;
     bool stop_{false};

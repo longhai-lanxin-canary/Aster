@@ -77,15 +77,23 @@ HttpResponse LanSyncServer::on_prepare(const HttpRequest& request) {
         return make_error(400, "Bad Request", "invalid prepare-sync request");
     }
     const std::string id = deterministic_session_id(*decoded);
+    const bool resume = session_.has_active() && session_.session_id() == id;
     const SessionError state = session_.prepare(id, decoded->missing_hashes);
     if (state != SessionError::Ok) {
         ++stats_.rejected;
         return make_error(session_error_status(state), "Conflict", "single active session");
     }
+    if (!resume) {
+        manifest_hash_ = decoded->missing_hashes.empty() ? std::string{} : decoded->missing_hashes.front();
+        stats_.completed = false;
+    }
     session_id_ = id;
+    // 首次 prepare 授权全部块；幂等重试（断连续传）只授权仍缺失的块。
+    // 复用 PrepareSyncResponse 现有字段，不改动 U1 线协议与 protocol-vector。
+    const std::vector<std::string> granted = resume ? session_.missing() : session_.tickets();
     PrepareSyncResponse resp;
     resp.session_id = id;
-    for (const auto& hash : session_.tickets()) {
+    for (const auto& hash : granted) {
         resp.granted_hashes.push_back(hash);
         resp.tokens.push_back(chunk_token(id, hash));
     }
@@ -110,25 +118,29 @@ HttpResponse LanSyncServer::on_chunk(const HttpRequest& request) {
         return make_error(session_error_status(state), "Unprocessable Entity",
                           "chunk rejected by session state machine");
     }
-    if (!store_chunk(hash, request.body)) {
+    const bool is_manifest = !manifest_hash_.empty() && hash == manifest_hash_;
+    if (!store_chunk(hash, request.body, is_manifest)) {
         ++stats_.rejected;
         return make_error(500, "Internal Server Error", "cannot store chunk");
     }
-    ++stats_.chunks;
-    stats_.bytes += request.body.size();
+    if (!is_manifest) {
+        ++stats_.chunks;
+        stats_.bytes += request.body.size();
+    }
     if (session_.missing().empty()) {
         stats_.completed = write_received_manifest();
     }
     return json_ok("{\"received\":true}");
 }
 
-bool LanSyncServer::store_chunk(std::string_view hash, std::string_view bytes) {
+bool LanSyncServer::store_chunk(std::string_view hash, std::string_view bytes, bool manifest) {
     std::error_code ec;
-    const std::filesystem::path dir = std::filesystem::path{out_dir_} / "chunks";
+    const std::filesystem::path dir = std::filesystem::path{out_dir_} / (manifest ? "" : "chunks");
     std::filesystem::create_directories(dir, ec);
     if (ec) return false;
-    const std::filesystem::path final_path = dir / std::string{hash};
-    const std::filesystem::path tmp_path = dir / (std::string{hash} + ".tmp");
+    const std::string name = manifest ? "manifest.json" : std::string{hash};
+    const std::filesystem::path final_path = dir / name;
+    const std::filesystem::path tmp_path = dir / (name + ".tmp");
     {
         std::ofstream out{tmp_path, std::ios::binary | std::ios::trunc};
         if (!out) return false;
@@ -148,10 +160,13 @@ bool LanSyncServer::write_received_manifest() {
     std::filesystem::create_directories(out_dir_, ec);
     if (ec) return false;
     Json chunks = Json::array_value();
-    for (const auto& hash : session_.tickets()) chunks.push(Json::string_value(hash));
+    for (const auto& hash : session_.tickets()) {
+        if (hash != manifest_hash_) chunks.push(Json::string_value(hash));
+    }
     Json root = Json::object_value();
     root.set("bytes", Json::int_value(static_cast<std::int64_t>(stats_.bytes)));
     root.set("chunks", std::move(chunks));
+    root.set("manifestHash", Json::string_value(manifest_hash_));
     root.set("sessionId", Json::string_value(session_id_));
     const std::filesystem::path path = std::filesystem::path{out_dir_} / "received.json";
     std::ofstream out{path, std::ios::binary | std::ios::trunc};

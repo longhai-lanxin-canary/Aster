@@ -20,16 +20,19 @@
 #include "lan_server.hpp"
 #include "lan_socket.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -66,8 +69,11 @@ void print_help() {
         "  aster-sync lan-check           LAN 承载门禁：公网目标拒绝、响应解析、无 DNS\n"
         "  aster-sync lan-serve <bind-ip> <port> <out-dir> [max-requests]\n"
         "                                     用户显式启动的有界接收端（默认仅本地地址）\n"
-        "  aster-sync lan-send <ip:port> <bundle.asterpack> [out-dir]\n"
-        "                                     经真实链路执行 info → prepare → chunk → cancel\n"
+        "  aster-sync lan-send <ip:port> <bundle.asterpack> [out-dir] [break-after]\n"
+        "                                     经真实链路执行 info → prepare → chunk → cancel；\n"
+        "                                     清单作为 CAS 块传输，break-after 模拟断连以验证续传\n"
+        "  aster-sync lan-repack <out-dir> <out.asterpack>\n"
+        "                                     接收端由清单 + CAS 块重组并校验 .asterpack\n"
         "  aster-sync bundle-create <file.docx> <out.asterpack>\n"
         "                                     生成传输无关的 CAS 同步载荷\n"
         "  aster-sync bundle-inspect <file.asterpack>\n"
@@ -664,7 +670,70 @@ int lan_serve(int argc, char** argv) {
     return server.serve(argv[2], static_cast<std::uint16_t>(port), max_requests);
 }
 
-int lan_send(const char* target, const char* bundle_path, const char* out_dir) {
+int lan_repack(const char* out_dir, const char* out_pack) {
+    using aster::base::ByteBuffer;
+    using aster::base::ByteView;
+    using namespace aster::sync;
+    ByteBuffer manifest;
+    if (!read_file((std::string{out_dir} + "/manifest.json").c_str(), manifest)) {
+        std::fprintf(stderr, "lan-repack: receiver manifest missing\n");
+        return 1;
+    }
+    aster::format::OpcPackage package;
+    aster::format::OpcPart mf;
+    mf.name = std::string{kBundleManifestName};
+    mf.bytes = manifest;
+    if (!package.add_part(std::move(mf))) {
+        std::fprintf(stderr, "lan-repack: cannot add manifest part\n");
+        return 1;
+    }
+    const std::filesystem::path chunk_dir = std::filesystem::path{out_dir} / "chunks";
+    std::error_code ec;
+    std::size_t count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(chunk_dir, ec)) {
+        if (ec || !entry.is_regular_file()) continue;
+        ByteBuffer bytes;
+        if (!read_file(entry.path().string().c_str(), bytes)) {
+            std::fprintf(stderr, "lan-repack: cannot read %s\n", entry.path().string().c_str());
+            return 1;
+        }
+        aster::format::OpcPart part;
+        part.name = std::string{kBundleChunkPrefix} + entry.path().filename().string();
+        part.bytes = std::move(bytes);
+        if (!package.add_part(std::move(part))) {
+            std::fprintf(stderr, "lan-repack: duplicate chunk part\n");
+            return 1;
+        }
+        ++count;
+    }
+    if (ec) {
+        std::fprintf(stderr, "lan-repack: chunk directory unreadable\n");
+        return 1;
+    }
+    const auto packed = aster::format::default_opc_container().pack(package);
+    if (!packed) {
+        std::fprintf(stderr, "lan-repack: pack failed: %s\n", packed.error().message.c_str());
+        return 1;
+    }
+    if (!write_file(out_pack, packed.value())) {
+        std::fprintf(stderr, "lan-repack: cannot write %s\n", out_pack);
+        return 1;
+    }
+    const auto check = read_bundle(ByteView{packed.value().data(), packed.value().size()});
+    if (!check) {
+        std::fprintf(stderr, "lan-repack: reassembled bundle invalid: %s\n",
+                     check.error().message.c_str());
+        return 1;
+    }
+    std::printf("lan-repack: PASS (%s)\n", out_pack);
+    std::printf("  parts           : %zu OPC parts, %zu manifest + %zu CAS chunks\n",
+                check.value().manifest.parts.size(), 1UL, count);
+    std::printf("  verified        : every chunk and every part SHA-256\n");
+    return 0;
+}
+
+int lan_send(const char* target, const char* bundle_path, const char* out_dir,
+             std::size_t break_after) {
     using aster::base::ByteBuffer;
     using aster::base::ByteView;
     using namespace aster::sync;
@@ -678,12 +747,34 @@ int lan_send(const char* target, const char* bundle_path, const char* out_dir) {
         std::fprintf(stderr, "bundle validation failed: %s\n", view.error().message.c_str());
         return 1;
     }
-    std::vector<std::string> hashes;
+    auto container = aster::format::default_opc_container().unpack(
+        ByteView{raw.data(), raw.size()});
+    if (!container) {
+        std::fprintf(stderr, "bundle unpack failed: %s\n", container.error().message.c_str());
+        return 1;
+    }
+    const auto* mf = container.value().part(kBundleManifestName);
+    if (mf == nullptr) {
+        std::fprintf(stderr, "bundle manifest part missing\n");
+        return 1;
+    }
+    const std::string manifest_bytes{
+        reinterpret_cast<const char*>(mf->bytes.data()), mf->bytes.size()};
+    // 清单本身也是一个 CAS 块：hash 即其内容 SHA-256，无需新增线协议字段或路由。
+    const std::string manifest_hash = aster::base::sha256(manifest_bytes).hex();
+    std::vector<std::string> hashes{manifest_hash};
     std::size_t total = 0;
     for (const auto& [hash, bytes] : view.value().chunks) {
         hashes.push_back(hash);
         total += bytes.size();
     }
+    auto payload_of = [&](std::string_view hash) -> std::optional<std::string> {
+        if (hash == manifest_hash) return manifest_bytes;
+        const auto it = view.value().chunks.find(hash);
+        if (it == view.value().chunks.end()) return std::nullopt;
+        return std::string{reinterpret_cast<const char*>(it->second.data()), it->second.size()};
+    };
+
     std::string error;
     const auto info = lan_exchange(target, make_request("GET", kRouteInfo, {}, "application/json"), &error);
     if (!info || info->status != 200 || !InfoResponse::decode(info->body)) {
@@ -691,6 +782,7 @@ int lan_send(const char* target, const char* bundle_path, const char* out_dir) {
         return 1;
     }
 
+    // 始终提交完整哈希列表：deterministic sessionId 保证幂等重试落在同一会话。
     PrepareSyncRequest prep;
     prep.sender_fingerprint = "lan-client";
     prep.missing_hashes = hashes;
@@ -702,31 +794,45 @@ int lan_send(const char* target, const char* bundle_path, const char* out_dir) {
         return 1;
     }
     const auto granted = PrepareSyncResponse::decode(prepared->body);
-    if (!granted || granted->granted_hashes.size() != hashes.size() ||
-        granted->tokens.size() != hashes.size()) {
+    if (!granted || granted->granted_hashes.size() != granted->tokens.size()) {
         std::fprintf(stderr, "lan-send: invalid prepare-sync response\n");
         return 1;
     }
-    for (std::size_t i = 0; i < hashes.size(); ++i) {
-        if (granted->granted_hashes[i] != hashes[i] ||
-            granted->tokens[i] != chunk_token(granted->session_id, hashes[i])) {
+    for (std::size_t i = 0; i < granted->granted_hashes.size(); ++i) {
+        const auto& hash = granted->granted_hashes[i];
+        if (std::find(hashes.begin(), hashes.end(), hash) == hashes.end() ||
+            granted->tokens[i] != chunk_token(granted->session_id, hash)) {
             std::fprintf(stderr, "lan-send: non-deterministic chunk ticket\n");
             return 1;
         }
     }
 
-    for (std::size_t i = 0; i < hashes.size(); ++i) {
-        const auto it = view.value().chunks.find(hashes[i]);
-        const std::string body{reinterpret_cast<const char*>(it->second.data()), it->second.size()};
-        const std::string route = std::string{kRouteChunk} + "?hash=" + hashes[i] +
+    const bool verify = out_dir != nullptr && out_dir[0] != '\0';
+    std::size_t sent = 0;
+    std::size_t sent_bytes = 0;
+    for (std::size_t i = 0; i < granted->granted_hashes.size(); ++i) {
+        if (break_after > 0 && sent >= break_after) {
+            std::printf("lan-send: simulated disconnect after %zu chunk(s) (session %s kept)\n",
+                        sent, granted->session_id.c_str());
+            return 0;
+        }
+        const auto& hash = granted->granted_hashes[i];
+        const auto body = payload_of(hash);
+        if (!body) {
+            std::fprintf(stderr, "lan-send: unknown granted hash\n");
+            return 1;
+        }
+        const std::string route = std::string{kRouteChunk} + "?hash=" + hash +
                                   "&token=" + granted->tokens[i] +
                                   "&session=" + granted->session_id;
         const auto reply = lan_exchange(
-            target, make_request("POST", route, body, "application/octet-stream"), &error);
+            target, make_request("POST", route, *body, "application/octet-stream"), &error);
         if (!reply || reply->status != 200) {
             std::fprintf(stderr, "lan-send: chunk %zu failed (%s)\n", i, error.c_str());
             return 1;
         }
+        if (hash != manifest_hash) sent_bytes += body->size();
+        ++sent;
     }
     const auto cancelled = lan_exchange(
         target, make_request("POST", kRouteCancel, "{}", "application/json"), &error);
@@ -735,14 +841,23 @@ int lan_send(const char* target, const char* bundle_path, const char* out_dir) {
         return 1;
     }
 
-    if (out_dir != nullptr) {
+    if (verify) {
+        ByteBuffer received_manifest;
+        if (!read_file((std::string{out_dir} + "/manifest.json").c_str(), received_manifest) ||
+            std::string{reinterpret_cast<const char*>(received_manifest.data()),
+                        received_manifest.size()} != manifest_bytes) {
+            std::fprintf(stderr, "lan-send: receiver manifest differs\n");
+            return 1;
+        }
         const std::string manifest_path = std::string{out_dir} + "/received.json";
         std::ifstream in{manifest_path, std::ios::binary};
         const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-        const auto manifest = Json::parse(text);
-        const auto* chunks = manifest ? manifest->find("chunks") : nullptr;
+        const auto receipt = Json::parse(text);
+        const auto* chunks = receipt ? receipt->find("chunks") : nullptr;
+        const auto* mh = receipt ? receipt->find("manifestHash") : nullptr;
         if (chunks == nullptr || chunks->type() != JsonType::Array ||
-            chunks->as_array().size() != hashes.size()) {
+            chunks->as_array().size() != hashes.size() - 1 ||
+            mh == nullptr || mh->type() != JsonType::Str || mh->as_string() != manifest_hash) {
             std::fprintf(stderr, "lan-send: receiver manifest is incomplete\n");
             return 1;
         }
@@ -758,10 +873,11 @@ int lan_send(const char* target, const char* bundle_path, const char* out_dir) {
         }
     }
     std::printf("lan-send: PASS (%s)\n", target);
-    std::printf("  route           : info → prepare-sync → %zu chunk(s) → cancel\n", hashes.size());
+    std::printf("  route           : info → prepare-sync → %zu chunk(s) → cancel\n", sent);
+    std::printf("  manifest        : transferred as CAS block %s\n", manifest_hash.substr(0, 16).c_str());
     std::printf("  tokens          : deterministic sha256(session:hash), verified\n");
-    std::printf("  transferred     : %zu bytes of original OPC CAS chunks\n", total);
-    if (out_dir != nullptr) std::printf("  receiver        : every chunk byte-identical\n");
+    std::printf("  sent this run   : %zu bytes (%zu of original OPC CAS bytes)\n", sent_bytes, total);
+    if (verify) std::printf("  receiver        : manifest + every chunk byte-identical\n");
     return 0;
 }
 
@@ -785,8 +901,13 @@ int main(int argc, char** argv) {
     if (cmd == "lan-check") return lan_check();
     if (cmd == "lan-serve") return lan_serve(argc, argv);
     if (cmd == "lan-send") {
-        return argc >= 4 ? lan_send(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr)
+        return argc >= 4 ? lan_send(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr,
+                                    argc >= 6 ? static_cast<std::size_t>(
+                                                    std::strtoull(argv[5], nullptr, 10)) : 0U)
                          : (print_help(), 2);
+    }
+    if (cmd == "lan-repack") {
+        return argc >= 4 ? lan_repack(argv[2], argv[3]) : (print_help(), 2);
     }
     if (cmd == "bundle-create") {
         return argc >= 4 ? bundle_create(argv[2], argv[3]) : (print_help(), 2);

@@ -68,20 +68,44 @@ jobs:
           ./build/tools/astersync/aster-sync bundle-diff /tmp/aster-bundle.asterpack /tmp/aster-bundle.edited.asterpack
           python3 -c "import zipfile; a=zipfile.ZipFile('/tmp/aster-bundle.docx'); b=zipfile.ZipFile('/tmp/aster-bundle.out.docx'); assert a.namelist()==b.namelist(); assert all(a.read(n)==b.read(n) for n in a.namelist()); print('bundle round-trip: all OPC parts byte-identical')"
 
-      - name: 本地链路端到端自检 (S3 LAN bearer / 真实 socket)
+      - name: 本地链路端到端自检 (S3 清单 / 断连续传 / 接收端保真闭环)
         if: runner.os == 'Linux'
         run: |
           S=./build/tools/astersync/aster-sync
-          rm -rf /tmp/aster-lan-recv && mkdir -p /tmp/aster-lan-recv
-          $S lan-serve 127.0.0.1 53317 /tmp/aster-lan-recv 64 > /tmp/aster-lan-serve.log 2>&1 &
+          C=./build/tools/asterc/asterc
+          rm -rf /tmp/aster-lan-recv /tmp/aster-lan-lib && mkdir -p /tmp/aster-lan-recv
+          $S lan-serve 127.0.0.1 53317 /tmp/aster-lan-recv 128 > /tmp/aster-lan-serve.log 2>&1 &
           SERVER=$!
           for i in $(seq 1 50); do
             grep -q "listening on" /tmp/aster-lan-serve.log && break
             sleep 0.1
           done
+          # 首轮发 3 块后模拟断连（不发 cancel），第二轮以同一 sessionId 幂等续传
+          $S lan-send 127.0.0.1:53317 /tmp/aster-bundle.asterpack "" 3
           $S lan-send 127.0.0.1:53317 /tmp/aster-bundle.asterpack /tmp/aster-lan-recv
           wait $SERVER || { cat /tmp/aster-lan-serve.log; exit 1; }
-          python3 -c "import json,pathlib,zipfile; z=zipfile.ZipFile('/tmp/aster-bundle.asterpack'); names=sorted(n for n in z.namelist() if n.startswith('chunks/')); got=sorted(p.name for p in pathlib.Path('/tmp/aster-lan-recv/chunks').iterdir()); assert names==['chunks/'+n for n in got]; assert all(z.read('chunks/'+p.name)==p.read_bytes() for p in pathlib.Path('/tmp/aster-lan-recv/chunks').iterdir()); m=json.loads(pathlib.Path('/tmp/aster-lan-recv/received.json').read_text()); assert len(m['chunks'])==len(names); print('lan transport: '+str(len(names))+' CAS chunks byte-identical over real loopback socket')"
+          $S lan-repack /tmp/aster-lan-recv /tmp/aster-lan-received.asterpack
+          $S bundle-apply /tmp/aster-lan-received.asterpack /tmp/aster-lan-received.docx
+          $C docx-import /tmp/aster-lan-received.docx
+          $C docx-roundtrip /tmp/aster-lan-received.docx /tmp/aster-lan-received.rt.docx
+          $S library-apply /tmp/aster-lan-lib report.docx /tmp/aster-lan-received.asterpack 1700000000000
+          python3 -c "
+          import hashlib, json, pathlib, zipfile
+          src = zipfile.ZipFile('/tmp/aster-bundle.asterpack')
+          names = sorted(n for n in src.namelist() if n.startswith('chunks/'))
+          mh = hashlib.sha256(src.read('manifest.json')).hexdigest()
+          assert pathlib.Path('/tmp/aster-lan-recv/manifest.json').read_bytes() == src.read('manifest.json')
+          got = sorted(p.name for p in pathlib.Path('/tmp/aster-lan-recv/chunks').iterdir())
+          assert names == ['chunks/' + n for n in got], (names, got)
+          assert all(src.read('chunks/' + p.name) == p.read_bytes() for p in pathlib.Path('/tmp/aster-lan-recv/chunks').iterdir())
+          m = json.loads(pathlib.Path('/tmp/aster-lan-recv/received.json').read_text())
+          assert len(m['chunks']) == len(names) and m['manifestHash'] == mh
+          a = zipfile.ZipFile('/tmp/aster-bundle.docx'); b = zipfile.ZipFile('/tmp/aster-lan-received.docx')
+          assert a.namelist() == b.namelist() and all(a.read(n) == b.read(n) for n in a.namelist())
+          log = pathlib.Path('/tmp/aster-lan-serve.log').read_text()
+          assert '12 requests' in log and '6 chunks' in log and '0 rejected' in log, log
+          print('lan closed loop: manifest + ' + str(len(names)) + ' CAS chunks, resume, byte-identical docx, fidelity gate + library promotion ok')
+          "
 
       - name: 接收端同步库自检 (版本向量 / 冲突副本 / 墓碑 / 原子入库)
         if: runner.os == 'Linux'

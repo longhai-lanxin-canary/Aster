@@ -238,8 +238,9 @@ Idempotent operations with session IDs and local dedup cache; link drop keeps th
 
 > **Implementation status**: an opt-in S3 LAN bearer now carries the REST/CAS route sequence over
 > local TCP inside `aster-sync` only (egress checked before `connect()`, bounded listener,
-> byte-identical chunk verification in CI). Certificates / mTLS, discovery and Bluetooth OOB remain
-> open. See [LAN Transport Bearer notes](lan-transport-skeleton.md).
+> manifest transfer as a CAS block, idempotent chunk resume, receiver-side fidelity closed loop
+> with byte-identical docx verification in CI). Certificates / mTLS, discovery and Bluetooth OOB
+> remain open. See [LAN Transport Bearer notes](lan-transport-skeleton.md).
 
 ---
 
