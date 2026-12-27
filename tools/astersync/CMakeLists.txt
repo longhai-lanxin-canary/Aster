@@ -1,5 +1,6 @@
 add_executable(aster_sync
     main.cpp
+    lan_interface.cpp
     lan_socket.cpp
     lan_link.cpp
     lan_server.cpp)
@@ -12,7 +13,7 @@ target_link_libraries(aster_sync
         aster_compile_options)
 
 if(WIN32)
-    target_link_libraries(aster_sync PRIVATE ws2_32)
+    target_link_libraries(aster_sync PRIVATE ws2_32 iphlpapi)
 endif()
 
 set_target_properties(aster_sync PROPERTIES OUTPUT_NAME "aster-sync")

@@ -239,7 +239,10 @@ Idempotent operations with session IDs and local dedup cache; link drop keeps th
 > **Implementation status**: an opt-in S3 LAN bearer now carries the REST/CAS route sequence over
 > local TCP inside `aster-sync` only (egress checked before `connect()`, bounded listener,
 > manifest transfer as a CAS block, idempotent chunk resume, receiver-side fidelity closed loop
-> with byte-identical docx verification in CI). Certificates / mTLS, discovery and Bluetooth OOB
+> with byte-identical docx verification in CI). **S4** adds the interface whitelist (VPN /
+> container-bridge / public refused by name and address, enforced on every bind), `lan-discover`
+> (explicit targets or `/24`-bounded scan on a whitelisted subnet), metadata-only `POST /register`
+> and the identical `lan-guide` hotspot text. Certificates / mTLS, UDP multicast and Bluetooth OOB
 > remain open. See [LAN Transport Bearer notes](lan-transport-skeleton.md).
 
 ---

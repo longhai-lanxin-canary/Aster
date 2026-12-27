@@ -61,13 +61,38 @@ HttpResponse LanSyncServer::handle(const HttpRequest& request) {
             stats_.cancelled = session_.cancel();
             return json_ok("{\"cancelled\":true}");
         case ApiRoute::Register:
-            // Register stays on the unified protocol surface but is intentionally not
-            // implemented until the S1 certificate / keystore strategy is decided.
-            return make_error(404, "Not Found", "register requires S1 identity");
+            if (request.method != HttpMethod::Post) break;
+            return on_register(request);
         case ApiRoute::Unknown:
             return make_error(404, "Not Found", "unknown route");
     }
     return make_error(400, "Bad Request", "method not allowed for route");
+}
+
+HttpResponse LanSyncServer::on_register(const HttpRequest& request) {
+    // 发现阶段只登记元数据（别名 / 指纹占位 / 端口），不授予任何信任；
+    // 真正的配对与证书固定仍由 S1（mTLS + TOFU + PIN / 蓝牙 OOB）负责。
+    const auto info = DeviceInfo::decode(request.body);
+    if (!info) {
+        ++stats_.rejected;
+        return make_error(400, "Bad Request", "invalid register request");
+    }
+    bool known = false;
+    for (const auto& peer : peers_) {
+        if (peer.alias == info->alias && peer.fingerprint == info->fingerprint) {
+            known = true;
+            break;
+        }
+    }
+    if (!known) {
+        DiscoveredPeer peer;
+        peer.alias = info->alias;
+        peer.fingerprint = info->fingerprint;
+        peer.port = info->port;
+        peers_.push_back(std::move(peer));
+    }
+    ++stats_.registered;
+    return json_ok(InfoResponse{alias_, fingerprint_}.encode());
 }
 
 HttpResponse LanSyncServer::on_prepare(const HttpRequest& request) {
@@ -220,8 +245,8 @@ int LanSyncServer::serve(std::string_view bind_ip, std::uint16_t port,
         }
     }
     shutdown_stack();
-    std::printf("lan-serve: PASS (%zu requests, %zu chunks, %zu bytes, %zu rejected)\n",
-                stats_.requests, stats_.chunks, stats_.bytes, stats_.rejected);
+    std::printf("lan-serve: PASS (%zu requests, %zu chunks, %zu bytes, %zu rejected, %zu registered)\n",
+                stats_.requests, stats_.chunks, stats_.bytes, stats_.rejected, stats_.registered);
     if (!stats_.completed) {
         std::fprintf(stderr, "lan-serve: session did not complete\n");
         return 1;

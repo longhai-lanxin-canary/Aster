@@ -25,8 +25,12 @@ Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shel
 > real local sockets confined to the separate `aster-sync` process, with egress checked before
 > `connect()`, bounded listeners, deterministic chunk tokens, manifest-as-CAS-block transfer,
 > idempotent chunk resume and a receiver-side fidelity closed loop that restores a byte-identical
-> docx; the document core still has **zero network symbols**. Certificates / mTLS, discovery and
-> Bluetooth are still pending; see
+> docx. **S4 interface whitelist and discovery** now classify every local interface
+> (VPN / container-bridge / public blocked by name and address), enforce the whitelist on bind,
+> and add `lan-interfaces` / `lan-discover` (explicit targets or a bounded `/24`-scoped subnet scan
+> on whitelisted interfaces) / `lan-register` (`POST /register`, metadata only) plus the identical
+> `lan-guide` hotspot instructions; the document core still has **zero network symbols**.
+> Certificates / mTLS, UDP multicast and Bluetooth OOB are still pending; see
 > [Offline P2P Sync Architecture](docs/architecture/offline-p2p-sync-design.md) and
 > [LAN Transport Bearer notes](docs/architecture/lan-transport-skeleton.md).
 > The roadmap is **exit-criteria driven**, with no calendar deadlines; see [docs/roadmap.md](docs/roadmap.md).
@@ -96,6 +100,11 @@ ctest --test-dir build --output-on-failure
 ./build/tools/astersync/aster-sync session-check
 ./build/tools/astersync/aster-sync http-check
 ./build/tools/astersync/aster-sync lan-check
+./build/tools/astersync/aster-sync lan-interfaces
+./build/tools/astersync/aster-sync lan-discover 127.0.0.1:53317
+./build/tools/astersync/aster-sync lan-discover --scan 192.168.1.0/24 53317
+./build/tools/astersync/aster-sync lan-register 127.0.0.1:53317 "My Laptop" fp-device
+./build/tools/astersync/aster-sync lan-guide
 ./build/tools/astersync/aster-sync lan-serve 127.0.0.1 53317 received/ 64 &
 ./build/tools/astersync/aster-sync lan-send 127.0.0.1:53317 sample.asterpack received/
 ./build/tools/astersync/aster-sync lan-repack received/ received.asterpack
@@ -129,6 +138,10 @@ ctest --test-dir build --output-on-failure
 | `docx-insert-paragraph` / `docx-erase-paragraph` | Insert before / delete a top-level Modelled paragraph |
 | `docx-table-edit` | Table-level editing: `insert-row`, `erase-row`, `insert-cell`, `erase-cell`, `set-cell-span`, `insert-cell-paragraph`, `erase-cell-paragraph` |
 | `lan-check` / `lan-serve` / `lan-send` / `lan-repack` | Verify the local-link egress gate / run an opt-in bounded receiver over a local IPv4 address / send `manifest.json` + `.asterpack` CAS chunks over the real REST protocol with idempotent resume and byte-identical receipt verification / rebuild a validated `.asterpack` on the receiver |
+| `lan-interfaces` | List local IPv4 interfaces with their whitelist classification (`loopback` / `private-lan` / `link-local` usable; `vpn` / `container-bridge` / `public` blocked) and the preferred advertise address |
+| `lan-discover` | Discover devices via `GET /info`: explicit `ip[:port]` targets (manual-IP fallback) or `--scan <cidr> <port>` limited to `/24` or narrower on a whitelisted local interface |
+| `lan-register` | Send `POST /register` with this device's discovery metadata and print the responder's identity |
+| `lan-guide` | Print the identical routerless hotspot guide for Windows / macOS / Linux / phone |
 | `bundle-create` / `bundle-apply` | Pack a `.docx` into a transport-independent CAS `.asterpack` (manifest + `chunks/<sha256>`) / rebuild a `.docx`, verifying every part hash |
 | `bundle-inspect` / `bundle-diff` | Print manifest, part/chunk stats and version vector / report the chunks and bytes a receiver must fetch to move between two bundles |
 | `library-apply` | Apply a bundle to a receiving library: version-vector decision, fidelity gate, atomic promotion, conflict copy or keep-local |
@@ -206,7 +219,7 @@ CMake Presets are also available: `cmake --preset dev` / `cmake --build --preset
 | `src/platform_impl` | L1 | `aster_platform` | Offline constraint guard and the single platform-specific implementation point |
 | `src/sync` | Sync (side process) | `aster_sync_core` | LocalSend-style unified protocol DTO, deterministic JSON, CAS chunk index, version vectors, HLC preference store, scoped egress policy — pure data layer, zero sockets in S0 |
 | `tools/asterc` | Tooling | `asterc` | Headless CLI for format conversion / batch processing / CI integration |
-| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check` / `lan-check` / `lan-serve` / `lan-send` / `lan-repack` / `bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff` / `library-apply` / `library-state` / `library-delete` / `prefs-set` / `prefs-remove` / `prefs-show` / `prefs-export` / `prefs-import` / `prefs-rollback`. S1 data layer, CAS payload layer, receiving sync library and prefs database are complete; S3 adds the only socket code in the repository (local-link allowlist audited as SYNC), while all CORE targets keep zero network symbols |
+| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check` / `lan-check` / `lan-interfaces` / `lan-discover` / `lan-register` / `lan-guide` / `lan-serve` / `lan-send` / `lan-repack` / `bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff` / `library-apply` / `library-state` / `library-delete` / `prefs-set` / `prefs-remove` / `prefs-show` / `prefs-export` / `prefs-import` / `prefs-rollback`. S1 data layer, CAS payload layer, receiving sync library and prefs database are complete; S3 adds the only socket code in the repository (local-link allowlist audited as SYNC), while all CORE targets keep zero network symbols |
 
 ## Key Design Decisions
 

@@ -4,6 +4,7 @@ add_library(aster_sync_core STATIC
     src/egress_policy.cpp
     src/http_message.cpp
     src/identity.cpp
+    src/interface_policy.cpp
     src/ilink_transport.cpp
     src/json.cpp
     src/library_sync.cpp

@@ -107,6 +107,38 @@ jobs:
           print('lan closed loop: manifest + ' + str(len(names)) + ' CAS chunks, resume, byte-identical docx, fidelity gate + library promotion ok')
           "
 
+      - name: 接口白名单与 LAN 发现自检 (S4 / register / 子网扫描)
+        if: runner.os == 'Linux'
+        run: |
+          S=./build/tools/astersync/aster-sync
+          $S lan-interfaces
+          $S lan-guide | head -3
+          # 公网绑定与白名单之外的网段扫描必须被拒绝
+          if $S lan-serve 8.8.8.8 53317 /tmp/aster-s4 1 2>/dev/null; then
+            echo "public bind must be denied"; exit 1
+          fi
+          if $S lan-discover --scan 192.0.2.0/24 53317 2>/dev/null; then
+            echo "non-local subnet must be refused"; exit 1
+          fi
+          if $S lan-discover --scan 10.0.0.0/16 53317 2>/dev/null; then
+            echo "broad scan must be refused"; exit 1
+          fi
+          rm -rf /tmp/aster-s4-recv && mkdir -p /tmp/aster-s4-recv
+          $S lan-serve 127.0.0.1 53317 /tmp/aster-s4-recv 128 > /tmp/aster-s4-serve.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do
+            grep -q "listening on" /tmp/aster-s4-serve.log && break
+            sleep 0.1
+          done
+          $S lan-discover 127.0.0.1:53317 | tee /tmp/aster-s4-discover.log
+          $S lan-discover --scan 127.0.0.0/30 53317 | tee -a /tmp/aster-s4-discover.log
+          $S lan-register 127.0.0.1:53317 "Aster CI Client" fp-ci-client
+          $S lan-send 127.0.0.1:53317 /tmp/aster-bundle.asterpack /tmp/aster-s4-recv
+          wait $SERVER || { cat /tmp/aster-s4-serve.log; exit 1; }
+          grep -q "PASS (1 device(s) found)" /tmp/aster-s4-discover.log
+          grep -q "1 registered" /tmp/aster-s4-serve.log
+          python3 -c "import pathlib; log=pathlib.Path('/tmp/aster-s4-serve.log').read_text(); assert '13 requests' in log and '0 rejected' in log and '1 registered' in log, log; print('S4 discovery: interface whitelist + info probe + subnet scan + register ok')"
+
       - name: 接收端同步库自检 (版本向量 / 冲突副本 / 墓碑 / 原子入库)
         if: runner.os == 'Linux'
         run: |

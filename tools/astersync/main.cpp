@@ -16,6 +16,7 @@
 #include <aster/sync/protocol.hpp>
 #include <aster/sync/version_vector.hpp>
 
+#include "lan_interface.hpp"
 #include "lan_link.hpp"
 #include "lan_server.hpp"
 #include "lan_socket.hpp"
@@ -37,7 +38,7 @@
 
 namespace {
 
-constexpr std::string_view kVersion = "0.1.0-s3";
+constexpr std::string_view kVersion = "0.1.0-s4";
 
 bool read_file(const char* path, aster::base::ByteBuffer& out) {
     std::ifstream in{path, std::ios::binary};
@@ -67,6 +68,13 @@ void print_help() {
         "  aster-sync session-check       单会话块交换、token、断点续传自检\n"
         "  aster-sync http-check          REST 解析、路由与错误响应自检\n"
         "  aster-sync lan-check           LAN 承载门禁：公网目标拒绝、响应解析、无 DNS\n"
+        "  aster-sync lan-interfaces      列出本机 IPv4 接口与白名单分类（VPN / 容器网桥被拒绝）\n"
+        "  aster-sync lan-discover <ip[:port]>...\n"
+        "  aster-sync lan-discover --scan <cidr> <port> [--timeout-ms N]\n"
+        "                                     发现 LAN 设备（GET /info；扫描仅限白名单接口的子网）\n"
+        "  aster-sync lan-register <ip[:port]> <alias> [fingerprint]\n"
+        "                                     向接收端 POST /register 通告自身发现元数据\n"
+        "  aster-sync lan-guide           三端统一的无路由热点引导（同一段文案）\n"
         "  aster-sync lan-serve <bind-ip> <port> <out-dir> [max-requests]\n"
         "                                     用户显式启动的有界接收端（默认仅本地地址）\n"
         "  aster-sync lan-send <ip:port> <bundle.asterpack> [out-dir] [break-after]\n"
@@ -650,6 +658,272 @@ int lan_check() {
     return 0;
 }
 
+std::string ipv4_text(const aster::sync::Destination& dest) {
+    std::string out;
+    out += std::to_string(dest.bytes[0]);
+    out.push_back('.');
+    out += std::to_string(dest.bytes[1]);
+    out.push_back('.');
+    out += std::to_string(dest.bytes[2]);
+    out.push_back('.');
+    out += std::to_string(dest.bytes[3]);
+    return out;
+}
+
+std::optional<aster::sync::InfoResponse> probe_info(const std::string& target, int timeout_ms,
+                                                    std::string* error) {
+    using namespace aster::sync;
+    std::string ip;
+    std::uint16_t port = 0;
+    if (!lan::split_target(target, &ip, &port)) {
+        *error = "invalid target (expected ipv4[:port])";
+        return std::nullopt;
+    }
+    const Destination dest = make_ipv4(ip, port);
+    if (dest.family != AddressFamily::IPv4) {
+        *error = "invalid IPv4 literal";
+        return std::nullopt;
+    }
+    auto socket = lan::connect_local_timeout(dest, timeout_ms, error);
+    if (!socket.valid()) return std::nullopt;
+    const std::string request = make_request("GET", kRouteInfo, {}, "application/json");
+    if (!lan::send_all(socket, request, error)) return std::nullopt;
+    const std::string raw = lan::receive_http(socket, error);
+    if (raw.empty()) return std::nullopt;
+    const auto response = parse_http_response(raw);
+    if (!response || response->status != 200) {
+        *error = "unexpected /info response";
+        return std::nullopt;
+    }
+    const auto info = InfoResponse::decode(response->body);
+    if (!info) {
+        *error = "invalid /info body";
+        return std::nullopt;
+    }
+    return info;
+}
+
+int lan_interfaces() {
+    using namespace aster::sync;
+    std::string error;
+    const auto interfaces = lan::enumerate_interfaces(&error);
+    if (!error.empty()) {
+        std::fprintf(stderr, "lan-interfaces: %s\n", error.c_str());
+        return 1;
+    }
+    std::printf("lan-interfaces: %zu IPv4 interface(s)\n", interfaces.size());
+    for (const auto& iface : interfaces) {
+        const InterfaceKind kind = classify_interface(iface);
+        std::printf("  %-16s %s/%-2u %-17s %s%s\n", iface.name.c_str(),
+                    ipv4_text(iface.address).c_str(), static_cast<unsigned>(iface.prefix_len),
+                    std::string{interface_kind_name(kind)}.c_str(),
+                    interface_usable(iface) ? "usable" : "blocked",
+                    iface.up ? "" : " (down)");
+    }
+    const auto advertise = pick_advertise_address(interfaces);
+    if (advertise) {
+        std::printf("  advertise: %s (prefer private LAN, then link-local, then loopback)\n",
+                    ipv4_text(*advertise).c_str());
+    } else {
+        std::printf("  advertise: none (no whitelisted interface is usable)\n");
+    }
+    return 0;
+}
+
+int lan_discover(int argc, char** argv) {
+    using namespace aster::sync;
+    bool scan = false;
+    std::string cidr;
+    unsigned long port = kDefaultPort;
+    int timeout_ms = 150;
+    std::vector<std::string> targets;
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--scan") {
+            if (i + 2 >= argc) {
+                std::fprintf(stderr, "lan-discover: --scan needs <cidr> <port>\n");
+                return 2;
+            }
+            scan = true;
+            cidr = argv[++i];
+            port = std::strtoul(argv[++i], nullptr, 10);
+        } else if (arg == "--timeout-ms") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "lan-discover: --timeout-ms needs a value\n");
+                return 2;
+            }
+            const long value = std::strtol(argv[++i], nullptr, 10);
+            if (value <= 0 || value > 5000) {
+                std::fprintf(stderr, "lan-discover: timeout must be 1..5000 ms\n");
+                return 2;
+            }
+            timeout_ms = static_cast<int>(value);
+        } else {
+            targets.emplace_back(arg);
+        }
+    }
+    if (port == 0 || port > 65535ul) {
+        std::fprintf(stderr, "lan-discover: invalid port\n");
+        return 2;
+    }
+    if ((scan && !targets.empty()) || (!scan && targets.empty())) {
+        std::fprintf(stderr, "lan-discover: use --scan <cidr> <port> or explicit ip[:port] targets\n");
+        return 2;
+    }
+
+    std::size_t found = 0;
+    if (scan) {
+        Destination network;
+        std::uint8_t prefix = 0;
+        if (!parse_cidr(cidr, &network, &prefix)) {
+            std::fprintf(stderr, "lan-discover: invalid CIDR %s\n", cidr.c_str());
+            return 2;
+        }
+        if (prefix < 24u) {
+            std::fprintf(stderr, "lan-discover: scan is limited to /24 or narrower\n");
+            return 2;
+        }
+        std::string enum_error;
+        const auto interfaces = lan::enumerate_interfaces(&enum_error);
+        if (!enum_error.empty()) {
+            std::fprintf(stderr, "lan-discover: %s\n", enum_error.c_str());
+            return 1;
+        }
+        bool whitelisted = false;
+        for (const auto& iface : interfaces) {
+            if (!interface_usable(iface)) continue;
+            if (same_subnet(iface.address, iface.prefix_len, network)) {
+                whitelisted = true;
+                break;
+            }
+        }
+        if (!whitelisted) {
+            std::fprintf(stderr, "lan-discover: %s is not on a whitelisted local interface\n",
+                         cidr.c_str());
+            return 1;
+        }
+        const auto hosts =
+            subnet_hosts(network, prefix, static_cast<std::uint16_t>(port), 254u);
+        if (hosts.empty()) {
+            std::fprintf(stderr, "lan-discover: empty host list\n");
+            return 2;
+        }
+        std::printf("lan-discover: scanning %s (%zu host(s), port %lu, timeout %d ms)\n",
+                    cidr.c_str(), hosts.size(), port, timeout_ms);
+        for (const auto& host : hosts) {
+            const std::string target = ipv4_text(host) + ":" + std::to_string(port);
+            std::string probe_error;
+            const auto info = probe_info(target, timeout_ms, &probe_error);
+            if (!info) continue;
+            ++found;
+            std::printf("  found  alias=%s target=%s fingerprint=%s version=%s\n",
+                        info->alias.c_str(), target.c_str(), info->fingerprint.c_str(),
+                        info->version.c_str());
+        }
+    } else {
+        for (const auto& target : targets) {
+            std::string probe_error;
+            const auto info = probe_info(target, timeout_ms, &probe_error);
+            if (!info) {
+                std::fprintf(stderr, "  no device at %s (%s)\n", target.c_str(), probe_error.c_str());
+                continue;
+            }
+            ++found;
+            std::printf("  found  alias=%s target=%s fingerprint=%s version=%s\n",
+                        info->alias.c_str(), target.c_str(), info->fingerprint.c_str(),
+                        info->version.c_str());
+        }
+    }
+    if (found == 0) {
+        std::fprintf(stderr, "lan-discover: no device found\n");
+        return 1;
+    }
+    std::printf("lan-discover: PASS (%zu device(s) found)\n", found);
+    return 0;
+}
+
+int lan_register(const char* target, const char* alias, const char* fingerprint) {
+    using namespace aster::sync;
+    std::string ip;
+    std::uint16_t port = 0;
+    if (!lan::split_target(target, &ip, &port)) {
+        std::fprintf(stderr, "lan-register: invalid target (expected ipv4[:port])\n");
+        return 2;
+    }
+    const Destination dest = make_ipv4(ip, port);
+    if (dest.family != AddressFamily::IPv4) {
+        std::fprintf(stderr, "lan-register: invalid IPv4 literal\n");
+        return 2;
+    }
+    std::string error;
+    auto socket = lan::connect_local_timeout(dest, 3000, &error);
+    if (!socket.valid()) {
+        std::fprintf(stderr, "lan-register: %s\n", error.c_str());
+        return 1;
+    }
+    DeviceInfo self;
+    self.alias = alias;
+    self.version = std::string{kProtocolVersion};
+    self.device_type = "desktop";
+    self.fingerprint = fingerprint;
+    self.port = kDefaultPort;
+    self.protocol = "https";
+    self.download = false;
+    self.announce = true;
+    const std::string request =
+        make_request("POST", kRouteRegister, self.encode(), "application/json");
+    if (!lan::send_all(socket, request, &error)) {
+        std::fprintf(stderr, "lan-register: %s\n", error.c_str());
+        return 1;
+    }
+    const std::string raw = lan::receive_http(socket, &error);
+    if (raw.empty()) {
+        std::fprintf(stderr, "lan-register: %s\n", error.c_str());
+        return 1;
+    }
+    const auto response = parse_http_response(raw);
+    if (!response || response->status != 200) {
+        std::fprintf(stderr, "lan-register: register rejected (%s)\n",
+                     response ? response->reason.c_str() : "malformed HTTP response");
+        return 1;
+    }
+    const auto remote = InfoResponse::decode(response->body);
+    if (!remote) {
+        std::fprintf(stderr, "lan-register: invalid register response body\n");
+        return 1;
+    }
+    std::printf("lan-register: PASS (%s)\n", target);
+    std::printf("  advertised      : alias=%s port=%u fingerprint=%s\n", self.alias.c_str(),
+                static_cast<unsigned>(self.port), self.fingerprint.c_str());
+    std::printf("  responded       : alias=%s fingerprint=%s version=%s\n",
+                remote->alias.c_str(), remote->fingerprint.c_str(), remote->version.c_str());
+    return 0;
+}
+
+int lan_guide() {
+    std::printf(
+        "aster-sync lan-guide — routerless hotspot guide (identical on Windows / macOS / Linux)\n"
+        "\n"
+        "1. Turn on a temporary hotspot on ONE device:\n"
+        "   - Windows 10/11 : Settings > Network & Internet > Mobile hotspot  (turn on)\n"
+        "   - macOS         : System Settings > General > Sharing > Internet Sharing\n"
+        "                     (Share from Wi-Fi or Ethernet, 'To computers using' Wi-Fi)\n"
+        "   - Linux         : nmcli device wifi hotspot ifname <wifi-iface>"
+        " ssid AsterLink password <8+ chars>\n"
+        "   - Phone         : enable Personal Hotspot\n"
+        "2. Connect the other device to that same hotspot.\n"
+        "3. On the receiving device:   aster-sync lan-interfaces   (pick the private LAN address)\n"
+        "                              aster-sync lan-serve <local-ip> 53317 <out-dir>\n"
+        "4. On the sending device:     aster-sync lan-discover --scan <receiver-subnet>/24 53317\n"
+        "   or enter the receiver IP directly: aster-sync lan-discover <receiver-ip>:53317\n"
+        "5. Send the payload:          aster-sync lan-send <receiver-ip>:53317"
+        " <bundle.asterpack> <out-dir>\n"
+        "\n"
+        "Keep the hotspot up until the transfer completes; discovery, prepare, chunk and cancel\n"
+        "all use the same LAN protocol on every platform.\n");
+    return 0;
+}
+
 int lan_serve(int argc, char** argv) {
     if (argc < 5) {
         print_help();
@@ -899,6 +1173,14 @@ int main(int argc, char** argv) {
     if (cmd == "session-check") return session_check();
     if (cmd == "http-check") return http_check();
     if (cmd == "lan-check") return lan_check();
+    if (cmd == "lan-interfaces") return lan_interfaces();
+    if (cmd == "lan-discover") return lan_discover(argc, argv);
+    if (cmd == "lan-register") {
+        return argc >= 4 ? lan_register(argv[2], argv[3],
+                                        argc >= 5 ? argv[4] : "fp-lan-client")
+                         : (print_help(), 2);
+    }
+    if (cmd == "lan-guide") return lan_guide();
     if (cmd == "lan-serve") return lan_serve(argc, argv);
     if (cmd == "lan-send") {
         return argc >= 4 ? lan_send(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr,

@@ -48,6 +48,9 @@ bool split_target(std::string_view target, std::string* ip, std::uint16_t* port)
 /// Deny before connect(): evaluate_egress() must allow the destination.
 Socket connect_local(const Destination& dest, std::string* error);
 
+/// Connect with a bounded timeout (used by discovery probes); same egress gate.
+Socket connect_local_timeout(const Destination& dest, int timeout_ms, std::string* error);
+
 /// Bind only to an explicitly supplied local address; public / VPN interfaces are refused.
 Socket listen_local(const Destination& bind, std::string* error);
 

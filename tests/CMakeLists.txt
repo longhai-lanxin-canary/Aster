@@ -18,6 +18,7 @@ add_executable(aster_unit_tests
     unit/sync_library_test.cpp
     unit/prefs_db_test.cpp
     unit/sync_lan_test.cpp
+    unit/interface_policy_test.cpp
     unit/layout_test.cpp
     unit/formula_test.cpp
     unit/edit_test.cpp)

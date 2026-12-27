@@ -42,6 +42,33 @@ received docx matches the source part-for-part, that `manifestHash` matches, tha
 blocks were retransmitted (12 requests / 6 chunks / 0 rejected), and that the sync library accepted
 the bundle.
 
+## S4 interface whitelist and discovery
+
+`src/sync/interface_policy.*` is pure data logic: it classifies an `InterfaceRecord` by **name
+first** (`tun`/`tap`/`wg`/`utun`/`ppp`/`tailscale`/`zt` → `vpn`; `docker`/`veth`/`virbr`/`vmnet`/
+`vboxnet`/`bridge*`/`br-`/`vEthernet`/`cni`/`calico` → `container-bridge`) and only then by address
+(`127/8` loopback, `169.254/16` link-local, RFC 1918 private LAN, anything else public). Only
+**loopback, private-LAN and link-local** are allowed; `interface_usable()` additionally requires
+`up`. `bind_address_allowed()` first checks the egress policy, then refuses any address owned by a
+disallowed interface, so binding to a VPN or Docker bridge is rejected **before** a socket is
+created. `subnet_hosts()` enumerates hosts only for prefixes /24 or narrower (excluding network and
+broadcast), preventing broad scans.
+
+Real enumeration lives in `tools/astersync/lan_interface.*` (`getifaddrs` on POSIX,
+`GetAdaptersAddresses` on Windows) and is wired into `listen_local()`. New commands:
+
+```bash
+aster-sync lan-interfaces                          # classification + preferred advertise address
+aster-sync lan-discover 127.0.0.1:53317           # explicit target(s), manual-IP fallback
+aster-sync lan-discover --scan 192.168.1.0/24 53317  # bounded scan on a whitelisted subnet
+aster-sync lan-register 127.0.0.1:53317 "My Laptop" fp-device
+aster-sync lan-guide                              # identical hotspot text on Win / macOS / Linux
+```
+
+`POST /register` now accepts a `DeviceInfo` body (U1 DTO, no new fields) and records metadata only —
+no trust is granted; pairing remains gated on S1 certificates + PIN / Bluetooth OOB. A repeated
+register with the same alias and fingerprint is counted but not duplicated.
+
 ## Command surface
 
 ```bash
@@ -73,8 +100,12 @@ denied before any socket is created, and that only IPv4 literals are accepted.
 ## Still open
 
 1. S1 ECDSA P-256 self-signed certificates + OS keystores, then real mTLS and TOFU pinning on this
-   bearer (`POST /register` is deliberately not implemented yet).
-2. UDP multicast discovery, subnet scan, manual-IP fallback and Bluetooth OOB on real hardware.
+   bearer (currently the TCP bearer performs no certificate authentication).
+2. UDP multicast announcements on `224.0.0.167:53317` and Bluetooth Classic RFCOMM OOB on real
+   hardware.
 3. ✅ **Done later in S3**: manifest transfer, idempotent chunk resume and the
    `lan-repack` → `bundle-apply` → `docx-import` → `library-apply` fidelity closed loop (see above).
-4. S4 interface whitelist (VPN / Docker bridge exclusion) and the six-platform-pair matrix.
+4. ✅ **Done in S4**: interface whitelist (VPN / container-bridge / public excluded, enforced on
+   bind), real interface enumeration, `/info` probe + `/24`-bounded subnet scan, metadata-only
+   `POST /register`, and one identical `lan-guide` hotspot text.
+5. Remaining S4: pairing-state persistence across the hotspot wait and the six-platform-pair matrix.

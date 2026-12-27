@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace aster::sync::lan {
 
@@ -18,8 +19,16 @@ struct LanServerStats {
     std::size_t chunks{0};
     std::size_t bytes{0};
     std::size_t rejected{0};
+    std::size_t registered{0};
     bool completed{false};
     bool cancelled{false};
+};
+
+/// 发现阶段通过 POST /register 上报的远端设备元数据（仅元数据，信任仍由 S1 证书/PIN 建立）。
+struct DiscoveredPeer {
+    std::string alias;
+    std::string fingerprint;
+    std::uint16_t port{0};
 };
 
 class LanSyncServer {
@@ -30,9 +39,11 @@ public:
     int serve(std::string_view bind_ip, std::uint16_t port, std::size_t max_requests);
 
     const LanServerStats& stats() const noexcept { return stats_; }
+    const std::vector<DiscoveredPeer>& peers() const noexcept { return peers_; }
     bool stop_requested() const noexcept { return stop_; }
 
 private:
+    HttpResponse on_register(const HttpRequest& request);
     HttpResponse on_prepare(const HttpRequest& request);
     HttpResponse on_chunk(const HttpRequest& request);
     bool store_chunk(std::string_view hash, std::string_view bytes, bool manifest);
@@ -44,6 +55,7 @@ private:
     std::string session_id_;
     std::string manifest_hash_;
     SyncSession session_;
+    std::vector<DiscoveredPeer> peers_;
     LanServerStats stats_;
     bool stop_{false};
 };

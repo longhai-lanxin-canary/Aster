@@ -49,4 +49,16 @@ Platform API facts reinforce this choice: macOS exposes **no third-party Wi-Fi D
 
 ## Current Implementation Status
 
-⬜ Design only.
+🟡 **S3 LAN bearer + S4 interface whitelist / discovery landed** (zero new dependency):
+
+- `aster-sync` (SYNC class) contains the only socket code: opt-in bounded receiver over local TCP,
+  egress check before `connect()`, peer check on `accept()`, `info` / `prepare-sync` / `chunk` /
+  `cancel`, manifest as a CAS block, idempotent chunk resume and a receiver-side fidelity closed loop.
+- `interface_policy` (CORE, pure data) classifies interfaces by name then address, allows only
+  loopback / private-LAN / link-local, and refuses binding on VPN / container-bridge / public
+  interfaces; `lan-discover` and metadata-only `POST /register` cover the manual-IP and subnet-scan
+  discovery fallbacks; `lan-guide` provides the identical hotspot text for the three desktops.
+- ⬜ Open: real ECDSA certificates + OS keystores, mutual TLS pinning, UDP multicast
+  `224.0.0.167:53317` announcements, Bluetooth Classic RFCOMM OOB, the six-pair hardware matrix.
+  There is still no plaintext fallback path from mTLS: the current TCP bearer is a
+  transport skeleton and carries no certificate authentication yet.

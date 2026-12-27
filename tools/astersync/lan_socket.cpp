@@ -1,5 +1,8 @@
 #include "lan_socket.hpp"
 
+#include "lan_interface.hpp"
+
+#include <aster/sync/interface_policy.hpp>
 #include <aster/sync/protocol.hpp>
 
 #include <array>
@@ -12,7 +15,9 @@
 #include <ws2tcpip.h>
 #else
 #include <cerrno>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -212,10 +217,115 @@ Socket connect_local(const Destination& dest, std::string* error) {
     return socket;
 }
 
+Socket connect_local_timeout(const Destination& dest, int timeout_ms, std::string* error) {
+    if (dest.family != AddressFamily::IPv4 || evaluate_egress(dest) != EgressVerdict::Allow) {
+        if (error != nullptr) *error = "egress denied: not a local IPv4 destination";
+        return {};
+    }
+    if (timeout_ms <= 0) return connect_local(dest, error);
+#ifdef _WIN32
+    const SOCKET fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#else
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+#endif
+    if (static_cast<NativeSocket>(fd) == kInvalidSocket) {
+        if (error != nullptr) *error = error_text("socket() failed", last_error());
+        return {};
+    }
+    Socket socket{static_cast<NativeSocket>(fd)};
+#ifdef _WIN32
+    u_long nonblocking = 1;
+    (void)::ioctlsocket(static_cast<SOCKET>(socket.get()), FIONBIO, &nonblocking);
+#else
+    const int flags = ::fcntl(static_cast<int>(socket.get()), F_GETFL, 0);
+    (void)::fcntl(static_cast<int>(socket.get()), F_SETFL, flags | O_NONBLOCK);
+#endif
+    const sockaddr_in addr = make_addr(dest);
+#ifdef _WIN32
+    const int rc = ::connect(static_cast<SOCKET>(socket.get()),
+                             reinterpret_cast<const sockaddr*>(&addr),
+                             static_cast<int>(sizeof(addr)));
+    const bool pending = rc != 0 && WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+    const int rc = ::connect(static_cast<int>(socket.get()),
+                             reinterpret_cast<const sockaddr*>(&addr),
+                             static_cast<int>(sizeof(addr)));
+    const bool pending = rc != 0 && (errno == EINPROGRESS || errno == EWOULDBLOCK);
+#endif
+    if (rc != 0 && !pending) {
+        if (error != nullptr) *error = error_text("connect() failed", last_error());
+        return {};
+    }
+    if (pending) {
+        timeval tv{};
+        tv.tv_sec = static_cast<long>(timeout_ms / 1000);
+        tv.tv_usec = static_cast<long>(timeout_ms % 1000) * 1000L;
+#ifdef _WIN32
+        fd_set writefds;
+        fd_set exceptfds;
+        FD_ZERO(&writefds);
+        FD_ZERO(&exceptfds);
+        FD_SET(static_cast<SOCKET>(socket.get()), &writefds);
+        FD_SET(static_cast<SOCKET>(socket.get()), &exceptfds);
+        const int ready = ::select(0, nullptr, &writefds, &exceptfds, &tv);
+#else
+        fd_set writefds;
+        FD_ZERO(&writefds);
+        FD_SET(static_cast<int>(socket.get()), &writefds);
+        const int ready =
+            ::select(static_cast<int>(socket.get()) + 1, nullptr, &writefds, nullptr, &tv);
+#endif
+        if (ready <= 0) {
+            if (error != nullptr) {
+                *error = ready == 0 ? "connect() timed out"
+                                    : error_text("select() failed", last_error());
+            }
+            return {};
+        }
+        int so_error = 0;
+#ifdef _WIN32
+        int len = static_cast<int>(sizeof(so_error));
+        const int opt_rc = ::getsockopt(static_cast<SOCKET>(socket.get()), SOL_SOCKET, SO_ERROR,
+                                        reinterpret_cast<char*>(&so_error), &len);
+#else
+        socklen_t len = static_cast<socklen_t>(sizeof(so_error));
+        const int opt_rc = ::getsockopt(static_cast<int>(socket.get()), SOL_SOCKET, SO_ERROR,
+                                        &so_error, &len);
+#endif
+        if (opt_rc != 0 || so_error != 0) {
+            if (error != nullptr) {
+                *error = error_text("connect() failed", opt_rc != 0 ? last_error() : so_error);
+            }
+            return {};
+        }
+    }
+#ifdef _WIN32
+    u_long blocking = 0;
+    (void)::ioctlsocket(static_cast<SOCKET>(socket.get()), FIONBIO, &blocking);
+#else
+    (void)::fcntl(static_cast<int>(socket.get()), F_SETFL, flags);
+#endif
+    set_timeouts(socket.get());
+    return socket;
+}
+
 Socket listen_local(const Destination& bind, std::string* error) {
     if (bind.family != AddressFamily::IPv4 || is_multicast(bind) ||
         evaluate_egress(bind) != EgressVerdict::Allow) {
         if (error != nullptr) *error = "bind denied: not an allowed local interface";
+        return {};
+    }
+    std::string enum_error;
+    const auto interfaces = enumerate_interfaces(&enum_error);
+    if (!enum_error.empty()) {
+        if (error != nullptr) *error = "bind denied: cannot enumerate local interfaces";
+        return {};
+    }
+    if (!bind_address_allowed(interfaces, bind)) {
+        if (error != nullptr) {
+            *error = "bind denied: interface is not whitelisted "
+                     "(VPN / container bridge / public)";
+        }
         return {};
     }
 #ifdef _WIN32
