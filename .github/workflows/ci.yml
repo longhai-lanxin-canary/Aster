@@ -53,6 +53,20 @@ jobs:
           ./build/tools/astersync/aster-sync protocol-vector > /tmp/aster-vector.txt
           python3 -c "import hashlib,pathlib; p=pathlib.Path('/tmp/aster-vector.txt').read_text().strip().splitlines(); assert len(p)==2; assert hashlib.sha256(p[0].encode()).hexdigest()==p[1]; assert p[1]=='7ffdb62c70b6dd9b97383b1408251ede9e0b9e91fd2ab3a2eabd28d53ce3554a'; print('protocol vector: cross-platform deterministic, digest ok')"
 
+      - name: 同步载荷端到端自检 (CAS bundle / 差量 / 保真门禁)
+        if: runner.os == 'Linux'
+        run: |
+          python3 tools/compatcheck/make_synthetic_sample.py /tmp/aster-bundle.docx
+          ./build/tools/astersync/aster-sync bundle-create /tmp/aster-bundle.docx /tmp/aster-bundle.asterpack
+          ./build/tools/astersync/aster-sync bundle-inspect /tmp/aster-bundle.asterpack
+          ./build/tools/astersync/aster-sync bundle-apply /tmp/aster-bundle.asterpack /tmp/aster-bundle.out.docx
+          ./build/tools/asterc/asterc docx-import /tmp/aster-bundle.out.docx
+          ./build/tools/asterc/asterc docx-roundtrip /tmp/aster-bundle.out.docx /tmp/aster-bundle.out.rt.docx
+          ./build/tools/asterc/asterc docx-set-text /tmp/aster-bundle.docx 0 "Aster CAS delta" /tmp/aster-bundle.edited.docx
+          ./build/tools/astersync/aster-sync bundle-create /tmp/aster-bundle.edited.docx /tmp/aster-bundle.edited.asterpack
+          ./build/tools/astersync/aster-sync bundle-diff /tmp/aster-bundle.asterpack /tmp/aster-bundle.edited.asterpack
+          python3 -c "import zipfile; a=zipfile.ZipFile('/tmp/aster-bundle.docx'); b=zipfile.ZipFile('/tmp/aster-bundle.out.docx'); assert a.namelist()==b.namelist(); assert all(a.read(n)==b.read(n) for n in a.namelist()); print('bundle round-trip: all OPC parts byte-identical')"
+
       - name: 往返验证框架自检（合成样例）
         if: runner.os == 'Linux'
         run: |

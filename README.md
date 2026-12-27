@@ -16,10 +16,11 @@ Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shel
 > Span anchoring is **multi-part**, and Preserve Bag byte coverage spans the **entire package**.
 > Pagination, full OOXML codecs (revisions / comments / nested tables), and the Qt UI are still at the
 > interface / minimal-implementation stage — **not yet suitable for daily document editing**.
-> In parallel, **Phase 6 / S0** has landed the scoped sync foundation: a separate `aster-sync` process with a
-> LocalSend-inspired unified protocol skeleton, deterministic JSON, SHA-256 CAS chunk index, version vectors,
-> HLC preference store, scoped egress policy, TOFU/PIN trust ledger, REST session state machine and HTTP
-> routing — **still zero sockets**; see
+> In parallel, **Phase 6 / S0–S1** has landed the scoped sync foundation: a separate `aster-sync` process
+> with a LocalSend-inspired unified protocol, deterministic JSON, SHA-256 CAS chunk index, version vectors,
+> HLC preference store, scoped egress policy, TOFU/PIN trust ledger, REST session state machine, HTTP
+> routing, and a **transport-independent CAS payload layer** (`docx → .asterpack → docx`; a one-paragraph
+> edit yields a **1-chunk delta**) — **still zero sockets**; see
 > [Offline P2P Sync Architecture](docs/architecture/offline-p2p-sync-design.md).
 > The roadmap is **exit-criteria driven**, with no calendar deadlines; see [docs/roadmap.md](docs/roadmap.md).
 
@@ -87,6 +88,10 @@ ctest --test-dir build --output-on-failure
 ./build/tools/astersync/aster-sync trust-check
 ./build/tools/astersync/aster-sync session-check
 ./build/tools/astersync/aster-sync http-check
+./build/tools/astersync/aster-sync bundle-create sample.docx sample.asterpack
+./build/tools/astersync/aster-sync bundle-inspect sample.asterpack
+./build/tools/astersync/aster-sync bundle-apply sample.asterpack sample.received.docx
+./build/tools/astersync/aster-sync bundle-diff base.asterpack edited.asterpack
 ./build/tools/asterc/asterc docx-insert-paragraph sample.docx 1 "New paragraph" sample.para.docx
 ./build/tools/asterc/asterc docx-erase-paragraph sample.docx 1 sample.paraerase.docx
 ./build/tools/asterc/asterc docx-table-edit sample.docx 0 insert-row 1 2 sample.tbl.docx
@@ -105,6 +110,8 @@ ctest --test-dir build --output-on-failure
 | `docx-set-run-style` | Modify Run style properties (`fo:b` / `fo:i` / `fo:u` / `fo:font-size` / `fo:font-family`) |
 | `docx-insert-paragraph` / `docx-erase-paragraph` | Insert before / delete a top-level Modelled paragraph |
 | `docx-table-edit` | Table-level editing: `insert-row`, `erase-row`, `insert-cell`, `erase-cell`, `set-cell-span`, `insert-cell-paragraph`, `erase-cell-paragraph` |
+| `bundle-create` / `bundle-apply` | Pack a `.docx` into a transport-independent CAS `.asterpack` (manifest + `chunks/<sha256>`) / rebuild a `.docx`, verifying every part hash |
+| `bundle-inspect` / `bundle-diff` | Print manifest, part/chunk stats and version vector / report the chunks and bytes a receiver must fetch to move between two bundles |
 
 `docx-import` uses **validate first, model atomically**: every descendant of `w:p`, `w:tbl`, and
 `w:sectPr` must fall inside the v1 whitelist before it is modelled as `Paragraph → Run`,
@@ -175,7 +182,7 @@ CMake Presets are also available: `cmake --preset dev` / `cmake --build --preset
 | `src/platform_impl` | L1 | `aster_platform` | Offline constraint guard and the single platform-specific implementation point |
 | `src/sync` | Sync (side process) | `aster_sync_core` | LocalSend-style unified protocol DTO, deterministic JSON, CAS chunk index, version vectors, HLC preference store, scoped egress policy — pure data layer, zero sockets in S0 |
 | `tools/asterc` | Tooling | `asterc` | Headless CLI for format conversion / batch processing / CI integration |
-| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check`. S1 data layer is complete but **still zero sockets** |
+| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check` / `bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff`. S1 data layer + transport-independent CAS payload layer are complete but **still zero sockets** |
 
 ## Key Design Decisions
 

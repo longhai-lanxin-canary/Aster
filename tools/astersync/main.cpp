@@ -1,5 +1,8 @@
 #include <aster/base/sha256.hpp>
 #include <aster/platform/offline_guard.hpp>
+#include <aster/base/types.hpp>
+#include <aster/format/opc_package.hpp>
+#include <aster/sync/bundle.hpp>
 #include <aster/sync/cas_index.hpp>
 #include <aster/sync/egress_policy.hpp>
 #include <aster/sync/http_message.hpp>
@@ -13,13 +16,32 @@
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace {
 
-constexpr std::string_view kVersion = "0.1.0-s0";
+constexpr std::string_view kVersion = "0.1.0-s1";
+
+bool read_file(const char* path, aster::base::ByteBuffer& out) {
+    std::ifstream in{path, std::ios::binary};
+    if (!in) return false;
+    std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    out.assign(reinterpret_cast<const aster::base::Byte*>(text.data()),
+               reinterpret_cast<const aster::base::Byte*>(text.data()) + text.size());
+    return true;
+}
+
+bool write_file(const char* path, const aster::base::ByteBuffer& bytes) {
+    std::ofstream out{path, std::ios::binary | std::ios::trunc};
+    if (!out) return false;
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    return out.good();
+}
 
 void print_help() {
     std::printf(
@@ -30,7 +52,15 @@ void print_help() {
         "  aster-sync egress-check        校验出口策略：公网必须拒绝\n"
         "  aster-sync trust-check         TOFU / PIN / 双向确认 / 撤销 / 防重放自检\n"
         "  aster-sync session-check       单会话块交换、token、断点续传自检\n"
-        "  aster-sync http-check          REST 解析、路由与错误响应自检\n",
+        "  aster-sync http-check          REST 解析、路由与错误响应自检\n"
+        "  aster-sync bundle-create <file.docx> <out.asterpack>\n"
+        "                                     生成传输无关的 CAS 同步载荷\n"
+        "  aster-sync bundle-inspect <file.asterpack>\n"
+        "                                     校验每个 CAS 块并报告载荷清单\n"
+        "  aster-sync bundle-apply <file.asterpack> <out.docx>\n"
+        "                                     重组装 OPC 包并还原逐字节一致的 docx\n"
+        "  aster-sync bundle-diff <base.asterpack> <new.asterpack>\n"
+        "                                     报告新载荷相对本地已有 CAS 块的差量\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -190,6 +220,136 @@ int http_check() {
     return 0;
 }
 
+int bundle_create(const char* src, const char* dst) {
+    using aster::base::ByteBuffer;
+    using aster::base::ByteView;
+    ByteBuffer doc;
+    if (!read_file(src, doc)) {
+        std::fprintf(stderr, "cannot read %s\n", src);
+        return 1;
+    }
+    auto pkg = aster::format::default_opc_container().unpack(ByteView{doc.data(), doc.size()});
+    if (!pkg) {
+        std::fprintf(stderr, "unpack failed: %s\n", pkg.error().message.c_str());
+        return 1;
+    }
+    const auto bundle = aster::sync::create_bundle(
+        pkg.value(), aster::sync::VersionVector{{"local", 1}}, "local");
+    if (!bundle) {
+        std::fprintf(stderr, "bundle creation failed: %s\n", bundle.error().message.c_str());
+        return 1;
+    }
+    if (!write_file(dst, bundle.value())) {
+        std::fprintf(stderr, "cannot write %s\n", dst);
+        return 1;
+    }
+    const auto view = aster::sync::read_bundle(
+        ByteView{bundle.value().data(), bundle.value().size()});
+    if (!view) {
+        std::fprintf(stderr, "bundle self-validation failed: %s\n", view.error().message.c_str());
+        return 1;
+    }
+    std::printf("bundle-create: PASS (%s)\n", dst);
+    std::printf("  source parts    : %zu\n", view.value().manifest.parts.size());
+    std::printf("  CAS chunks      : %zu\n", view.value().chunks.size());
+    std::printf("  payload         : %zu bytes (docx %zu -> bundle %zu)\n",
+                view.value().total_bytes, doc.size(), bundle.value().size());
+    return 0;
+}
+
+int bundle_inspect(const char* path) {
+    using aster::base::ByteBuffer;
+    using aster::base::ByteView;
+    ByteBuffer raw;
+    if (!read_file(path, raw)) {
+        std::fprintf(stderr, "cannot read %s\n", path);
+        return 1;
+    }
+    const auto view = aster::sync::read_bundle(ByteView{raw.data(), raw.size()});
+    if (!view) {
+        std::fprintf(stderr, "bundle validation failed: %s\n", view.error().message.c_str());
+        return 1;
+    }
+    const auto& v = view.value();
+    std::printf("bundle-inspect: PASS (%s)\n", path);
+    std::printf("  protocol        : %s\n", v.manifest.protocol_version.c_str());
+    std::printf("  device          : %s\n", v.manifest.device_id.c_str());
+    std::printf("  parts           : %zu\n", v.manifest.parts.size());
+    std::printf("  verified chunks : %zu (%zu bytes)\n", v.chunks.size(), v.total_bytes);
+    for (const auto& p : v.manifest.parts) {
+        std::printf("    %-40s %8zu bytes  %zu chunks\n", p.name.c_str(), p.size,
+                    p.chunk_hashes.size());
+    }
+    return 0;
+}
+
+int bundle_apply(const char* src, const char* dst) {
+    using aster::base::ByteBuffer;
+    using aster::base::ByteView;
+    ByteBuffer raw;
+    if (!read_file(src, raw)) {
+        std::fprintf(stderr, "cannot read %s\n", src);
+        return 1;
+    }
+    const auto view = aster::sync::read_bundle(ByteView{raw.data(), raw.size()});
+    if (!view) {
+        std::fprintf(stderr, "bundle validation failed: %s\n", view.error().message.c_str());
+        return 1;
+    }
+    auto pkg = aster::sync::apply_bundle(view.value());
+    if (!pkg) {
+        std::fprintf(stderr, "reassemble failed: %s\n", pkg.error().message.c_str());
+        return 1;
+    }
+    const auto docx = aster::format::default_opc_container().pack(pkg.value());
+    if (!docx) {
+        std::fprintf(stderr, "pack failed: %s\n", docx.error().message.c_str());
+        return 1;
+    }
+    if (!write_file(dst, docx.value())) {
+        std::fprintf(stderr, "cannot write %s\n", dst);
+        return 1;
+    }
+    std::printf("bundle-apply: PASS (%s)\n", dst);
+    std::printf("  reassembled     : %zu parts, %zu bytes\n",
+                pkg.value().part_count(), docx.value().size());
+    std::printf("  every chunk and every part SHA-256 verified\n");
+    return 0;
+}
+
+int bundle_diff(const char* base_path, const char* new_path) {
+    using aster::base::ByteBuffer;
+    using aster::base::ByteView;
+    ByteBuffer base_raw, new_raw;
+    if (!read_file(base_path, base_raw) || !read_file(new_path, new_raw)) {
+        std::fprintf(stderr, "cannot read bundle files\n");
+        return 1;
+    }
+    const auto base = aster::sync::read_bundle(ByteView{base_raw.data(), base_raw.size()});
+    const auto next = aster::sync::read_bundle(ByteView{new_raw.data(), new_raw.size()});
+    if (!base || !next) {
+        std::fprintf(stderr, "bundle validation failed\n");
+        return 1;
+    }
+    std::vector<std::string> available;
+    for (const auto& [hash, bytes] : base.value().chunks) {
+        (void)bytes;
+        available.push_back(hash);
+    }
+    const auto missing = aster::sync::missing_bundle_chunks(next.value(), available);
+    std::printf("bundle-diff: PASS\n");
+    std::printf("  base chunks      : %zu\n", available.size());
+    std::printf("  new chunks       : %zu\n", next.value().chunks.size());
+    std::printf("  chunks to fetch  : %zu\n", missing.size());
+    std::size_t bytes = 0;
+    for (const auto& hash : missing) {
+        const auto it = next.value().chunks.find(hash);
+        if (it != next.value().chunks.end()) bytes += it->second.size();
+    }
+    std::printf("  delta bytes      : %zu (of %zu)\n", bytes, next.value().total_bytes);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -207,6 +367,18 @@ int main(int argc, char** argv) {
     if (cmd == "trust-check") return trust_check();
     if (cmd == "session-check") return session_check();
     if (cmd == "http-check") return http_check();
+    if (cmd == "bundle-create") {
+        return argc >= 4 ? bundle_create(argv[2], argv[3]) : (print_help(), 2);
+    }
+    if (cmd == "bundle-inspect") {
+        return argc >= 3 ? bundle_inspect(argv[2]) : (print_help(), 2);
+    }
+    if (cmd == "bundle-apply") {
+        return argc >= 4 ? bundle_apply(argv[2], argv[3]) : (print_help(), 2);
+    }
+    if (cmd == "bundle-diff") {
+        return argc >= 4 ? bundle_diff(argv[2], argv[3]) : (print_help(), 2);
+    }
     print_help();
     return cmd == "--help" ? 0 : 2;
 }

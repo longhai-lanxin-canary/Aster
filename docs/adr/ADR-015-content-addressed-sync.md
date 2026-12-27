@@ -42,4 +42,15 @@ Aster's defining invariant is byte-level fidelity: `Preserve Bag` anchors every 
 
 ## Current Implementation Status
 
-⬜ Design only; the chunk index will be built directly on top of the existing `OpcPackage` / `PreserveBag` interfaces once ADR-013 is approved.
+🟡 **Transport-independent payload layer landed**: `src/sync/cas_index.*` builds a 128 KiB
+SHA-256 CAS index over `OpcPackage`; `src/sync/bundle.*` implements `create_bundle` /
+`read_bundle` / `apply_bundle` / `repack_bundle` / `missing_bundle_chunks` with a deterministic
+JSON `manifest.json` (part metadata, ZIP metadata, version vector, chunk hash list) and one
+`chunks/<sha256>` entry per block. Every chunk and reassembled part is SHA-256 verified; corrupted
+payloads are rejected. `aster-sync bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff`
+close the `docx → bundle → docx` loop, and the receiver passes the existing `opc-roundtrip` and
+`docx-import` fidelity gates. A one-paragraph edit produces a **1-chunk delta**. No new dependency
+is used (vendored miniz + in-repo SHA-256), and no socket is introduced.
+
+⬜ Pending: actual transport of the payload over LAN mTLS / Bluetooth, version-vector conflict
+copies on the receiving library, tombstones, and 100-document real-corpus validation.

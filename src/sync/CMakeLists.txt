@@ -1,4 +1,5 @@
 add_library(aster_sync_core STATIC
+    src/bundle.cpp
     src/cas_index.cpp
     src/egress_policy.cpp
     src/http_message.cpp
