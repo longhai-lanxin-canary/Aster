@@ -1,64 +1,51 @@
-# ADR-014: Unified Two-Tier Local Transport Baseline (Bluetooth + Same-LAN)
+# ADR-014: LocalSend-Style LAN Protocol Baseline with Bluetooth OOB Bootstrap
 
-- **Status**: Proposed (revised 2026-12-27 to enforce cross-platform uniformity)
+- **Status**: Proposed (revised 2026-12-27 after LocalSend Protocol v2.2 study; enforces cross-platform uniformity)
 - **Date**: 2026-12-27
 
 ## Context
 
-The requirement is to synchronise documents and preferences between desktop devices over Bluetooth and local Wi-Fi, with **all three desktop platforms unified** — identical flows, protocol, capabilities, and release gates on Windows, macOS, and Linux.
+Aster must synchronise documents and personal preferences across Windows, macOS, and Linux with **one unified protocol, one UI flow, one baseline transport set, and one release gate**.
 
-Verified 2026 platform capabilities:
+LocalSend (Apache-2.0, 100k+ stars, 35M+ downloads) solved this exact problem by deliberately avoiding Bluetooth and Wi-Fi Direct and building a single LAN REST/mTLS protocol that works identically on Windows, macOS, Linux, Android, and iOS. Its documented protocol v2.2 provides: UDP multicast discovery (`224.0.0.167:53317`) with subnet-scan fallback, self-signed ECDSA certificates with mutual TLS and public-key pinning, optional PIN, `prepare-upload` → `sessionId` + per-file `token` → streaming upload → `cancel`, SHA-256 checksums, 409 single-session enforcement, and nonce LRU anti-replay. Measured throughput is ~98 MB/s on gigabit LAN vs ~0.8 MB/s over Bluetooth.
 
-| Capability | Windows | macOS | Linux | Shared by all? |
-|---|---|---|---|---|
-| Bluetooth Classic (RFCOMM) via Qt Bluetooth | ✅ | ✅ | ✅ (BlueZ 5.x) | **Yes** |
-| BLE Central via Qt Bluetooth | ✅ | ✅ | ✅ | Yes |
-| BLE Peripheral via Qt Bluetooth | ❌ Qt unsupported | ✅ | ✅ | No |
-| Wi-Fi Direct P2P third-party API | ⚠️ WinRT `Windows.Devices.WiFiDirect` + `WfdsSvc` + WFD driver + `wiFiDirect` capability | ❌ **No third-party API** (AirDrop/AirPrint only; Bluetooth+Wi-Fi hybrid is Apple-ecosystem-only) | ✅ NetworkManager / `wpa_supplicant` D-Bus | No |
-| Same-LAN mDNS/DNS-SD + TLS 1.3 | ✅ | ✅ | ✅ | **Yes** |
-
-`WlanAPI.h` does not expose P2P discovery or GO Negotiation on Windows. Any baseline that includes Wi-Fi Direct or BLE Peripheral necessarily creates a platform-specific feature split, violating the unification constraint.
+Platform API facts reinforce this choice: macOS exposes **no third-party Wi-Fi Direct API** (AirDrop's Bluetooth+Wi-Fi hybrid is Apple-ecosystem-only), Windows `WlanAPI.h` does not support P2P, and Qt does not support BLE Peripheral on Windows.
 
 ## Decision
 
-**The unified baseline has exactly two transports, both using the same protocol on all three platforms:**
+**Adopt a LocalSend-style LAN REST/mTLS protocol as the unified data baseline; retain Bluetooth Classic RFCOMM strictly as an out-of-band bootstrap / small-preference channel.**
 
-1. **Bluetooth Classic RFCOMM** — discovery, out-of-band pairing bootstrap (Noise `IKpsk2` + numeric comparison + fingerprint), and small preference payloads. Avoid BLE Peripheral so Windows is never a second-class platform.
-2. **Same-LAN direct (mDNS/DNS-SD + TLS 1.3 with pinned device certificates)** — **all document CAS chunks**, identical on Windows, macOS, and Linux.
-
-**Routerless direct sync without platform divergence**: when no shared LAN exists, all three platforms show the same user guide to enable a temporary hotspot (Windows Mobile Hotspot / macOS Internet Sharing / Linux `nmcli dev wifi hotspot` / phone hotspot). The transport layer is agnostic to whether the LAN originates from a router or a hotspot, so no platform-specific code path or UI state is introduced. Bluetooth pairing state is retained while waiting.
-
-**Uniformity contract**:
-- U1: one wire protocol, one chunk format, one Noise/TLS profile, one conflict rule; no `#ifdef` branches in protocol encoding
-- U2: one UI flow and identical capability set on all platforms
-- U3: no platform-exclusive API in the baseline
-- U4: all six platform pairs (Win↔Win, Win↔macOS, Win↔Linux, mac↔mac, mac↔Linux, Linux↔Linux) pass the same S0–S5 exit criteria before release
-
-**Wi-Fi Direct is an optional post-baseline accelerator (S6)** behind the same `ILinkTransport` interface on Linux and capable Windows. It must use the identical protocol, fall back transparently to the baseline, and never introduce a UI state or capability unavailable on macOS. It is excluded from the unified release gate.
+1. **Unified data baseline (all three platforms, identical)**: LAN UDP multicast discovery + subnet-scan + manual IP fallback; `POST /api/aster/v1/register`, `prepare-sync`, `chunk`, `cancel`; **mutual TLS** with per-device ECDSA self-signed certificate and certificate public-key pinning (TOFU); optional PIN; single active session (409); nonce LRU; SHA-256 per chunk. All document CAS chunks and preferences travel over this path.
+2. **Bluetooth Classic RFCOMM (all three platforms, identical)**: out-of-band certificate fingerprint exchange with 6-digit numeric comparison (closes LocalSend's first-contact TOFU gap), optional PIN bootstrap, small preference sync when no LAN exists, and routerless hotspot guidance. **No document bulk transfer over Bluetooth**, given the ~100× throughput gap.
+3. **Routerless direct sync**: one identical hotspot guide on all three OSes (Windows Mobile Hotspot / macOS Internet Sharing / Linux `nmcli dev wifi hotspot` / phone hotspot). The LAN protocol is agnostic to the LAN's origin.
+4. **Uniformity contract**: U1 one wire protocol, U2 one UI flow, U3 no platform-exclusive API in the baseline, U4 all six platform pairs (Win↔Win, Win↔macOS, Win↔Linux, mac↔mac, mac↔Linux, Linux↔Linux) pass the same S0–S5 exit criteria.
+5. **Deliberate deviations from LocalSend**: **no plaintext HTTP fallback** (LocalSend's browser-link mode is unnecessary here and would weaken the offline/security guarantee); bind only whitelisted link-local/LAN interfaces (avoid VPN/Docker bridge exposure); verify OPC fidelity gates on the receiver before promoting any file; CAS chunk-level delta instead of whole-file upload.
+6. **Wi-Fi Direct is an optional post-baseline accelerator (S6)** behind `ILinkTransport`, using the identical protocol and UI, with transparent fallback to LAN, excluded from the unified release gate.
 
 ## Rationale
 
-- Achieves genuine cross-desktop unification: the only transports in the release contract are ones all three OSes support natively through Qt + standard local networking.
-- Delivers routerless high-speed sync through a user-provided hotspot rather than a platform-fragmented P2P API — identical UX and identical bandwidth characteristics everywhere.
-- Bluetooth's ~2.1 Mbps is appropriate for discovery and preference sync, not multi-megabyte office documents; same-LAN Wi-Fi provides full local throughput.
-- All bulk links carry TLS 1.3 with pinned identity keys; no link technology is trusted for confidentiality.
+- Standing on a protocol proven across 100k+ installations and five platforms removes the highest-risk unknown (cross-OS discovery, firewall traversal, mTLS pinning) from our critical path.
+- Bluetooth's role is narrowed to what it is genuinely good at (nearby presence and out-of-band authentication) while satisfying the user's Bluetooth requirement honestly.
+- Uniformity is structural: the release contract references only capabilities shared by all three desktop OSes.
+- Bluetooth OOB + PIN strengthens LocalSend's TOFU trust model, which is important for office documents.
 
 ## Rejected Alternatives
 
 | Alternative | Reason for Rejection |
 |---|---|
-| Wi-Fi Direct as a baseline tier | Broken on macOS; driver-dependent on Windows; violates unification |
+| Wi-Fi Direct as baseline | No macOS third-party API; driver-dependent on Windows; violates uniformity |
 | BLE Peripheral as baseline | Qt does not support it on Windows |
-| Bluetooth only | Too slow for real document libraries |
-| Separate per-OS sync protocols / UI flows | Explicitly forbidden by the unification constraint |
-| macOS MultipeerConnectivity | Apple-ecosystem only; unavailable on Windows/Linux |
+| Bluetooth as bulk data channel | ~0.8 MB/s makes real document libraries impractical |
+| Inventing a bespoke discovery/transport protocol | LocalSend already solved this with a public, audited spec and wide platform validation |
+| Plaintext HTTP browser-link fallback | Weakens security and offline guarantees with no benefit for Aster |
+| Per-OS sync protocols / UI flows | Explicitly forbidden by the unification constraint |
 
 ## Consequences
 
-- `aster-sync` needs two baseline transport adapters (Bluetooth Classic, same-LAN) plus a shared `ILinkTransport` contract; platform code is confined to OS adapters below that interface.
-- S4 delivers one identical hotspot / shared-LAN setup guide across all three platforms, with localised text only.
-- Six-pair hardware acceptance matrix is a release gate; CI can test the state machine with mock adapters, but real Bluetooth/Wi-Fi interoperability requires physical device testing.
-- Windows Wi-Fi Direct adapter (S6) must not require WinRT when the optional accelerator is disabled.
+- `aster-sync` implements one LAN REST/mTLS adapter plus one Bluetooth RFCOMM OOB adapter behind `ILinkTransport`; core `aster_format` / `OpcPackage` / `PreserveBag` remain unchanged.
+- S3 uses CAS chunk hashes in `prepare-sync` rather than whole-file descriptors; the receiver must run existing fidelity gates before promotion.
+- S4 delivers identical hotspot guidance and interface whitelisting across all platforms.
+- Six-pair hardware acceptance matrix is a release gate; CI tests the state machine with mock adapters, real Radio/LAN interoperability requires a physical device matrix.
 
 ## Current Implementation Status
 

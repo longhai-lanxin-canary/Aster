@@ -95,20 +95,22 @@
 > platform pairs (Win↔Win, Win↔macOS, Win↔Linux, mac↔mac, mac↔Linux, Linux↔Linux).
 >
 > **Design**: [Offline P2P Sync Architecture](architecture/offline-p2p-sync-design.md) and
-> [ADR-013..016](adr/README.md). Scope: synchronise documents and personal preferences between
-> paired devices over Bluetooth Classic and local Wi-Fi — **no internet, no cloud, no relay, no
-> account**. Wi-Fi Direct is an optional non-unifying accelerator (S6), excluded from the release
-> gate because macOS provides no third-party API. Distinct from the optional LAN CRDT collaboration
-> in Phase 5 (concurrent real-time editing); this phase preserves byte-level fidelity by syncing
-> original OPC bytes as CAS chunks. All four ADRs are **proposals awaiting approval**; no sync code
-> has been landed yet.
+> [ADR-013..016](adr/README.md), inspired by [LocalSend Protocol v2.2](https://github.com/localsend/protocol).
+> Scope: synchronise documents and personal preferences between paired devices over local Wi-Fi (LAN)
+> and Bluetooth — **no internet, no cloud, no relay, no account**. The unified data baseline is a
+> LocalSend-style LAN REST/mTLS protocol; Bluetooth Classic is an out-of-band fingerprint bootstrap
+> and small-preference channel (not bulk transfer). Wi-Fi Direct is an optional non-unifying
+> accelerator (S6), excluded from the release gate. Distinct from the optional LAN CRDT
+> collaboration in Phase 5 (concurrent real-time editing); this phase preserves byte-level fidelity
+> by syncing original OPC bytes as CAS chunks. All four ADRs are **proposals awaiting approval**;
+> no sync code has been landed yet.
 
 | Deliverable | Exit Criteria (identical on all six platform pairs) | Current Status |
 |---|---|---|
 | S0 · Scoped offline gates (`aster-sync` isolated process) | Document binaries keep 0 network symbols and unchanged `unshare -n` CI; new egress-denial test proves `aster-sync` cannot reach a globally routable address | ⬜ Design only |
-| S1 · Identity, Bluetooth Classic discovery, Noise `IKpsk2` pairing | All six pairs complete pairing with mutual fingerprint confirmation; MITM / wrong fingerprint / expired invite rejected; pending drop cannot auto-escalate | ⬜ Not started |
+| S1 · Identity, LAN discovery, mTLS pinning + Bluetooth OOB | All six pairs: ECDSA self-signed cert in OS keystore; LocalSend-style multicast + subnet scan + manual IP; mutual TLS pinning; Bluetooth OOB fingerprint + 6-digit comparison + PIN; MITM / changed fingerprint / wrong PIN rejected | ⬜ Not started |
 | S2 · Preferences sync (`prefs.db`, HLC field-level LWW) | Concurrent offline edits converge deterministically; `device`-scoped settings (absolute paths, printers) never leave the machine; 30-day rollback verified | ⬜ Not started |
-| S3 · Unified CAS document sync over same-LAN mDNS + TLS 1.3 | All six pairs: 100 synthetic + real docx transferred; receiver passes `opc-roundtrip` + `docx-import` (`Dropped=0`, 100% package coverage); 1-paragraph edit on 10 MiB docx transfers < 5% of bytes | ⬜ Not started |
-| S4 · Unified routerless guide (temporary hotspot / shared LAN) | All six pairs reach full bulk sync with no router via one identical user flow on Win / macOS / Linux; pairing state survives the wait; no platform-specific feature state | ⬜ Not started |
+| S3 · CAS document sync over LAN REST (`prepare-sync` / `chunk` / `cancel`) | All six pairs: 100 synthetic + real docx transferred; receiver passes `opc-roundtrip` + `docx-import` (`Dropped=0`, 100% package coverage); 1-paragraph edit on 10 MiB docx transfers < 5% of bytes; single-session 409 + nonce LRU | ⬜ Not started |
+| S4 · Unified routerless guide + interface whitelist | All six pairs reach full bulk sync with no router via one identical hotspot flow on Win / macOS / Linux; pairing state survives the wait; no exposure over VPN / Docker bridge interfaces | ⬜ Not started |
 | S5 · Version vectors, conflict copies, chunk resume | All six pairs: divergent edits preserve both versions with zero silent overwrite; mid-transfer disconnect resumes with exact byte equality | ⬜ Not started |
-| S6 · *Optional* Wi-Fi Direct accelerator (Linux D-Bus, Windows WinRT) | Uses identical `ILinkTransport` contract and protocol; transparent fallback to S3 baseline; no new UI state; **excluded from unified release gate** | ⬜ Optional, not gated |
+| S6 · *Optional* Wi-Fi Direct accelerator (Linux D-Bus, Windows WinRT) | Uses identical `ILinkTransport` contract and REST/mTLS/CAS protocol; transparent fallback to S3 baseline; no new UI state; **excluded from unified release gate** | ⬜ Optional, not gated |

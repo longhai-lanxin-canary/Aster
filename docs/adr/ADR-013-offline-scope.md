@@ -15,7 +15,7 @@ Refine the product guarantee to **"Zero Internet, Zero Cloud, Zero Ambient Liste
 
 1. **The document core (L1–L5, format adaptation, `asterc`, document workers) keeps ADR-009 unchanged**: zero network symbols, no Qt Network, `unshare -n` CI, runtime abort on any socket creation.
 2. **Sync lives in a separate `aster-sync` executable**, never linked into core targets. Communication with the document process uses local IPC only (socketpair / named pipe) carrying `ExportPackage`, `ImportPackage`, and `PrefsDiff` messages.
-3. **`aster-sync` is policy-scoped to local transports only**: allowed destinations are loopback, link-local (`169.254.0.0/16`, `fe80::/10`), Bluetooth addresses, and local mDNS; **any globally routable IPv4/IPv6 destination, WAN DNS, or HTTP proxy is refused by a pre-`connect()` destination check and enforced by seccomp-bpf (Linux) / WFP (Windows) / network policy (macOS)**.
+3. **`aster-sync` is policy-scoped to local transports only**: allowed destinations are loopback, link-local (`169.254.0.0/16`, `fe80::/10`), local LAN interfaces, Bluetooth addresses, and local multicast discovery; **any globally routable IPv4/IPv6 destination, WAN DNS, or HTTP proxy is refused by a pre-`connect()` destination check and enforced by seccomp-bpf (Linux) / WFP (Windows) / network policy (macOS)**.
 4. **CI gains an egress-denial test**: `aster-sync` runs in a network namespace containing `lo` plus a dummy globally routable route and must fail to reach the latter. Symbol scanning of document targets is unchanged.
 5. Sync is **opt-in**: no persistent background listener or automatic discovery; discovery windows are bounded and user-initiated.
 
