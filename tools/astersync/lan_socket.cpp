@@ -1,0 +1,357 @@
+#include "lan_socket.hpp"
+
+#include <aster/sync/protocol.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <cerrno>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#endif
+
+namespace aster::sync::lan {
+namespace {
+
+constexpr int kIoTimeoutSeconds = 5;
+constexpr std::size_t kMaxMessageBytes = kMaxJsonBody * 2u;
+constexpr std::size_t kRecvSlice = 8192u;
+
+int last_error() noexcept {
+#ifdef _WIN32
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+
+std::string error_text(std::string_view what, int code) {
+    return std::string{what} + " (errno " + std::to_string(code) + ")";
+}
+
+void close_native(NativeSocket fd) noexcept {
+    if (fd == kInvalidSocket) return;
+#ifdef _WIN32
+    (void)closesocket(static_cast<SOCKET>(fd));
+#else
+    (void)::close(static_cast<int>(fd));
+#endif
+}
+
+void set_timeouts(NativeSocket fd) noexcept {
+#ifdef _WIN32
+    const DWORD ms = static_cast<DWORD>(kIoTimeoutSeconds * 1000);
+    (void)setsockopt(static_cast<SOCKET>(fd), SOL_SOCKET, SO_RCVTIMEO,
+                     reinterpret_cast<const char*>(&ms), static_cast<int>(sizeof(ms)));
+    (void)setsockopt(static_cast<SOCKET>(fd), SOL_SOCKET, SO_SNDTIMEO,
+                     reinterpret_cast<const char*>(&ms), static_cast<int>(sizeof(ms)));
+#else
+    timeval tv{};
+    tv.tv_sec = kIoTimeoutSeconds;
+    tv.tv_usec = 0;
+    (void)setsockopt(static_cast<int>(fd), SOL_SOCKET, SO_RCVTIMEO, &tv,
+                     static_cast<socklen_t>(sizeof(tv)));
+    (void)setsockopt(static_cast<int>(fd), SOL_SOCKET, SO_SNDTIMEO, &tv,
+                     static_cast<socklen_t>(sizeof(tv)));
+#endif
+}
+
+std::uint32_t packed_ipv4(const Destination& dest) noexcept {
+    return (static_cast<std::uint32_t>(dest.bytes[0]) << 24u) |
+           (static_cast<std::uint32_t>(dest.bytes[1]) << 16u) |
+           (static_cast<std::uint32_t>(dest.bytes[2]) << 8u) |
+           static_cast<std::uint32_t>(dest.bytes[3]);
+}
+
+sockaddr_in make_addr(const Destination& dest) noexcept {
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(dest.port);
+    addr.sin_addr.s_addr = htonl(packed_ipv4(dest));
+    return addr;
+}
+
+Destination from_addr(const sockaddr_in& addr) noexcept {
+    Destination dest;
+    dest.family = AddressFamily::IPv4;
+    const std::uint32_t raw = ntohl(addr.sin_addr.s_addr);
+    dest.bytes[0] = static_cast<std::uint8_t>((raw >> 24u) & 0xffu);
+    dest.bytes[1] = static_cast<std::uint8_t>((raw >> 16u) & 0xffu);
+    dest.bytes[2] = static_cast<std::uint8_t>((raw >> 8u) & 0xffu);
+    dest.bytes[3] = static_cast<std::uint8_t>(raw & 0xffu);
+    dest.port = ntohs(addr.sin_port);
+    return dest;
+}
+
+std::size_t content_length(const std::string& head) noexcept {
+    constexpr std::string_view key = "content-length:";
+    std::size_t line = 0;
+    while (line < head.size()) {
+        const std::size_t end = head.find("\r\n", line);
+        const std::size_t stop = end == std::string::npos ? head.size() : end;
+        std::string lower;
+        lower.reserve(stop - line);
+        for (std::size_t i = line; i < stop; ++i) {
+            const char c = head[i];
+            lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c);
+        }
+        if (lower.compare(0, key.size(), key) == 0) {
+            std::size_t pos = key.size();
+            while (pos < lower.size() && (lower[pos] == ' ' || lower[pos] == '\t')) ++pos;
+            std::size_t value = 0;
+            bool digits = false;
+            for (; pos < lower.size() && lower[pos] >= '0' && lower[pos] <= '9'; ++pos) {
+                digits = true;
+                value = value * 10u + static_cast<std::size_t>(lower[pos] - '0');
+                if (value > kMaxMessageBytes) return kMaxMessageBytes + 1u;
+            }
+            return digits ? value : kMaxMessageBytes + 1u;
+        }
+        if (end == std::string::npos) break;
+        line = end + 2;
+    }
+    return 0;   // no Content-Length: header-only message (e.g. GET /info)
+}
+
+} // namespace
+
+Socket::~Socket() { close(); }
+
+Socket::Socket(Socket&& other) noexcept : fd_(other.fd_) { other.fd_ = kInvalidSocket; }
+
+Socket& Socket::operator=(Socket&& other) noexcept {
+    if (this != &other) {
+        close();
+        fd_ = other.fd_;
+        other.fd_ = kInvalidSocket;
+    }
+    return *this;
+}
+
+void Socket::close() noexcept {
+    close_native(fd_);
+    fd_ = kInvalidSocket;
+}
+
+bool init_stack() noexcept {
+#ifdef _WIN32
+    WSADATA data{};
+    return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+#else
+    return true;
+#endif
+}
+
+void shutdown_stack() noexcept {
+#ifdef _WIN32
+    (void)WSACleanup();
+#endif
+}
+
+bool split_target(std::string_view target, std::string* ip, std::uint16_t* port) noexcept {
+    if (ip == nullptr || port == nullptr || target.empty()) return false;
+    const std::size_t colon = target.rfind(':');
+    std::string_view host = target;
+    unsigned parsed_port = kDefaultPort;
+    if (colon != std::string_view::npos) {
+        host = target.substr(0, colon);
+        const std::string_view text = target.substr(colon + 1);
+        if (text.empty()) return false;
+        unsigned value = 0;
+        for (const char c : text) {
+            if (c < '0' || c > '9') return false;
+            value = value * 10u + static_cast<unsigned>(c - '0');
+            if (value > 65535u) return false;
+        }
+        parsed_port = value;
+    }
+    if (host.empty()) return false;
+    const Destination check = make_ipv4(host, static_cast<std::uint16_t>(parsed_port));
+    if (check.family != AddressFamily::IPv4) return false;
+    *ip = std::string{host};
+    *port = static_cast<std::uint16_t>(parsed_port);
+    return true;
+}
+
+Socket connect_local(const Destination& dest, std::string* error) {
+    if (dest.family != AddressFamily::IPv4 || evaluate_egress(dest) != EgressVerdict::Allow) {
+        if (error != nullptr) *error = "egress denied: not a local IPv4 destination";
+        return {};
+    }
+#ifdef _WIN32
+    const SOCKET fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#else
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+#endif
+    if (static_cast<NativeSocket>(fd) == kInvalidSocket) {
+        if (error != nullptr) *error = error_text("socket() failed", last_error());
+        return {};
+    }
+    Socket socket{static_cast<NativeSocket>(fd)};
+    set_timeouts(socket.get());
+    const sockaddr_in addr = make_addr(dest);
+    const int rc = ::connect(
+#ifdef _WIN32
+        static_cast<SOCKET>(socket.get()),
+#else
+        static_cast<int>(socket.get()),
+#endif
+        reinterpret_cast<const sockaddr*>(&addr), static_cast<int>(sizeof(addr)));
+    if (rc != 0) {
+        if (error != nullptr) *error = error_text("connect() failed", last_error());
+        return {};
+    }
+    return socket;
+}
+
+Socket listen_local(const Destination& bind, std::string* error) {
+    if (bind.family != AddressFamily::IPv4 || is_multicast(bind) ||
+        evaluate_egress(bind) != EgressVerdict::Allow) {
+        if (error != nullptr) *error = "bind denied: not an allowed local interface";
+        return {};
+    }
+#ifdef _WIN32
+    const SOCKET fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#else
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+#endif
+    if (static_cast<NativeSocket>(fd) == kInvalidSocket) {
+        if (error != nullptr) *error = error_text("socket() failed", last_error());
+        return {};
+    }
+    Socket socket{static_cast<NativeSocket>(fd)};
+    set_timeouts(socket.get());
+#ifdef _WIN32
+    const char reuse = 1;
+    (void)setsockopt(static_cast<SOCKET>(socket.get()), SOL_SOCKET, SO_REUSEADDR, &reuse,
+                     static_cast<int>(sizeof(reuse)));
+#else
+    const int reuse = 1;
+    (void)setsockopt(static_cast<int>(socket.get()), SOL_SOCKET, SO_REUSEADDR, &reuse,
+                     static_cast<socklen_t>(sizeof(reuse)));
+#endif
+    const sockaddr_in addr = make_addr(bind);
+    if (::bind(
+#ifdef _WIN32
+            static_cast<SOCKET>(socket.get()),
+#else
+            static_cast<int>(socket.get()),
+#endif
+            reinterpret_cast<const sockaddr*>(&addr), static_cast<int>(sizeof(addr))) != 0 ||
+        ::listen(
+#ifdef _WIN32
+            static_cast<SOCKET>(socket.get()),
+#else
+            static_cast<int>(socket.get()),
+#endif
+            4) != 0) {
+        if (error != nullptr) *error = error_text("bind()/listen() failed", last_error());
+        return {};
+    }
+    return socket;
+}
+
+Socket accept_local(const Socket& listener, Destination* peer, std::string* error) {
+    sockaddr_in addr{};
+#ifdef _WIN32
+    int len = static_cast<int>(sizeof(addr));
+    const SOCKET fd = ::accept(static_cast<SOCKET>(listener.get()),
+                               reinterpret_cast<sockaddr*>(&addr), &len);
+#else
+    socklen_t len = static_cast<socklen_t>(sizeof(addr));
+    const int fd = ::accept(static_cast<int>(listener.get()),
+                            reinterpret_cast<sockaddr*>(&addr), &len);
+#endif
+    if (static_cast<NativeSocket>(fd) == kInvalidSocket) {
+        const int code = last_error();
+#ifdef _WIN32
+        const bool timed_out = code == WSAETIMEDOUT || code == WSAEWOULDBLOCK;
+#else
+        const bool timed_out = code == EAGAIN || code == EWOULDBLOCK;
+#endif
+        if (error != nullptr) *error = timed_out ? "" : error_text("accept() failed", code);
+        return {};
+    }
+    Socket socket{static_cast<NativeSocket>(fd)};
+    const Destination remote = from_addr(addr);
+    set_timeouts(socket.get());
+    if (evaluate_egress(remote) != EgressVerdict::Allow) {
+        if (error != nullptr) *error = "peer denied: not a local address";
+        return {};   // socket closes via RAII
+    }
+    if (peer != nullptr) *peer = remote;
+    return socket;
+}
+
+bool send_all(const Socket& socket, std::string_view bytes, std::string* error) {
+    std::size_t sent = 0;
+    while (sent < bytes.size()) {
+        const std::size_t remaining = bytes.size() - sent;
+        const std::size_t slice = remaining < kRecvSlice ? remaining : kRecvSlice;
+        const auto* chunk = bytes.data() + static_cast<std::ptrdiff_t>(sent);
+#ifdef _WIN32
+        const int flags = 0;
+        const SOCKET fd = static_cast<SOCKET>(socket.get());
+        const int sent_now = ::send(fd, chunk, static_cast<int>(slice), flags);
+#else
+        const int flags = MSG_NOSIGNAL;
+        const int fd = static_cast<int>(socket.get());
+        const ssize_t sent_now = ::send(fd, chunk, slice, flags);
+#endif
+        const std::int64_t n = static_cast<std::int64_t>(sent_now);
+        if (n <= 0) {
+            if (error != nullptr) *error = error_text("send() failed", last_error());
+            return false;
+        }
+        sent += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+std::string receive_http(const Socket& socket, std::string* error) {
+    std::string raw;
+    std::size_t expected = 0;
+    std::size_t header_end = std::string::npos;
+    std::array<char, kRecvSlice> buffer{};
+    while (raw.size() < kMaxMessageBytes) {
+#ifdef _WIN32
+        const SOCKET fd = static_cast<SOCKET>(socket.get());
+#else
+        const int fd = static_cast<int>(socket.get());
+#endif
+        const std::int64_t n = static_cast<std::int64_t>(
+            ::recv(fd, buffer.data(), static_cast<int>(buffer.size()), 0));
+        if (n <= 0) {
+            if (error != nullptr) *error = n == 0 ? "peer closed" : error_text("recv() failed", last_error());
+            return {};
+        }
+        raw.append(buffer.data(), static_cast<std::size_t>(n));   // NOLINT: n > 0 above
+        if (header_end == std::string::npos) {
+            const std::size_t pos = raw.find("\r\n\r\n");
+            if (pos != std::string::npos) {
+                header_end = pos + 4u;
+                expected = header_end + content_length(raw.substr(0, header_end));
+                if (expected > kMaxMessageBytes) {
+                    if (error != nullptr) *error = "message exceeds bounded size";
+                    return {};
+                }
+            }
+        }
+        if (header_end != std::string::npos && raw.size() >= expected) break;
+    }
+    if (header_end == std::string::npos || raw.size() < expected) {
+        if (error != nullptr) *error = "incomplete HTTP message";
+        return {};
+    }
+    return raw.substr(0, expected);
+}
+
+} // namespace aster::sync::lan

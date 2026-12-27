@@ -75,6 +75,57 @@ std::optional<HttpRequest> parse_http_request(std::string_view raw) {
     return req;
 }
 
+std::optional<HttpResponse> parse_http_response(std::string_view raw) {
+    const std::size_t header_end = raw.find("\r\n\r\n");
+    if (header_end == std::string_view::npos) return std::nullopt;
+    const std::string_view head = raw.substr(0, header_end);
+    const std::size_t line_end = head.find("\r\n");
+    if (line_end == std::string_view::npos) return std::nullopt;
+    const std::string_view status_line = head.substr(0, line_end);
+    const std::size_t sp1 = status_line.find(' ');
+    if (sp1 == std::string_view::npos || status_line.substr(0, sp1) != "HTTP/1.1") return std::nullopt;
+    const std::size_t sp2 = status_line.find(' ', sp1 + 1);
+    if (sp2 == std::string_view::npos) return std::nullopt;
+    const std::string_view status_text = status_line.substr(sp1 + 1, sp2 - sp1 - 1);
+    if (status_text.empty()) return std::nullopt;
+    int status = 0;
+    for (const char c : status_text) {
+        if (c < '0' || c > '9') return std::nullopt;
+        status = status * 10 + (c - '0');
+        if (status > 999) return std::nullopt;
+    }
+    HttpResponse resp;
+    resp.status = status;
+    resp.reason = std::string{status_line.substr(sp2 + 1)};
+    std::size_t length = 0;
+    bool have_length = false;
+    std::size_t pos = line_end + 2;
+    while (pos < head.size()) {
+        const std::size_t end = head.find("\r\n", pos);
+        const std::string_view line = head.substr(pos, end == std::string_view::npos
+                                                           ? std::string_view::npos : end - pos);
+        const std::size_t colon = line.find(':');
+        if (colon == std::string_view::npos) return std::nullopt;
+        const std::string key = lower(line.substr(0, colon));
+        const std::string_view value = trim(line.substr(colon + 1));
+        if (key == "content-type") resp.content_type = std::string{value};
+        if (key == "content-length") {
+            for (const char c : value) {
+                if (c < '0' || c > '9') return std::nullopt;
+                length = length * 10u + static_cast<std::size_t>(c - '0');
+                if (length > kMaxJsonBody) return std::nullopt;
+            }
+            have_length = true;
+        }
+        if (end == std::string_view::npos) break;
+        pos = end + 2;
+    }
+    const std::string_view body = raw.substr(header_end + 4);
+    if (body.size() > kMaxJsonBody || (have_length && body.size() != length)) return std::nullopt;
+    resp.body = std::string{body};
+    return resp;
+}
+
 std::string_view route_path(ApiRoute route) noexcept {
     switch (route) {
         case ApiRoute::Info: return "/api/aster/v1/info";
@@ -100,8 +151,8 @@ std::string_view query_param(std::string_view query, std::string_view key) noexc
     std::size_t pos = 0;
     while (pos < query.size()) {
         const std::size_t amp = query.find('&', pos);
-        const std::string_view part = query.substr(pos, amp == std::string_view::npos
-                                                             ? std::string_view::npos : amp - pos);
+        const std::size_t end = amp == std::string_view::npos ? query.size() : amp;
+        const std::string_view part = query.substr(pos, end - pos);
         const std::size_t eq = part.find('=');
         if (eq != std::string_view::npos && part.substr(0, eq) == key) {
             return part.substr(eq + 1);

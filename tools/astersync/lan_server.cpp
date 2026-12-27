@@ -1,0 +1,217 @@
+#include "lan_server.hpp"
+
+#include "lan_socket.hpp"
+
+#include <aster/base/sha256.hpp>
+#include <aster/sync/json.hpp>
+#include <aster/sync/protocol.hpp>
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <utility>
+
+namespace aster::sync::lan {
+namespace {
+
+bool valid_hash(std::string_view hash) noexcept {
+    if (hash.size() != 64u) return false;
+    for (const char c : hash) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+HttpResponse json_ok(std::string body) {
+    HttpResponse resp;
+    resp.body = std::move(body);
+    return resp;
+}
+
+std::string deterministic_session_id(const PrepareSyncRequest& req) {
+    std::string seed = req.sender_fingerprint;
+    for (const auto& hash : req.missing_hashes) {
+        seed.push_back('|');
+        seed.append(hash);
+    }
+    return base::sha256(seed).hex().substr(0, 16);
+}
+
+} // namespace
+
+LanSyncServer::LanSyncServer(std::string alias, std::string fingerprint, std::string out_dir)
+    : alias_(std::move(alias)), fingerprint_(std::move(fingerprint)), out_dir_(std::move(out_dir)) {}
+
+HttpResponse LanSyncServer::handle(const HttpRequest& request) {
+    ++stats_.requests;
+    switch (match_route(request)) {
+        case ApiRoute::Info:
+            if (request.method != HttpMethod::Get) break;
+            return json_ok(InfoResponse{alias_, fingerprint_}.encode());
+        case ApiRoute::PrepareSync:
+            if (request.method != HttpMethod::Post) break;
+            return on_prepare(request);
+        case ApiRoute::Chunk:
+            if (request.method != HttpMethod::Post) break;
+            return on_chunk(request);
+        case ApiRoute::Cancel:
+            if (request.method != HttpMethod::Post) break;
+            stop_ = true;
+            stats_.cancelled = session_.cancel();
+            return json_ok("{\"cancelled\":true}");
+        case ApiRoute::Register:
+            // Register stays on the unified protocol surface but is intentionally not
+            // implemented until the S1 certificate / keystore strategy is decided.
+            return make_error(404, "Not Found", "register requires S1 identity");
+        case ApiRoute::Unknown:
+            return make_error(404, "Not Found", "unknown route");
+    }
+    return make_error(400, "Bad Request", "method not allowed for route");
+}
+
+HttpResponse LanSyncServer::on_prepare(const HttpRequest& request) {
+    const auto decoded = PrepareSyncRequest::decode(request.body);
+    if (!decoded) {
+        ++stats_.rejected;
+        return make_error(400, "Bad Request", "invalid prepare-sync request");
+    }
+    const std::string id = deterministic_session_id(*decoded);
+    const SessionError state = session_.prepare(id, decoded->missing_hashes);
+    if (state != SessionError::Ok) {
+        ++stats_.rejected;
+        return make_error(session_error_status(state), "Conflict", "single active session");
+    }
+    session_id_ = id;
+    PrepareSyncResponse resp;
+    resp.session_id = id;
+    for (const auto& hash : session_.tickets()) {
+        resp.granted_hashes.push_back(hash);
+        resp.tokens.push_back(chunk_token(id, hash));
+    }
+    if (resp.granted_hashes.empty()) {
+        stats_.completed = write_received_manifest();
+    }
+    return json_ok(resp.encode());
+}
+
+HttpResponse LanSyncServer::on_chunk(const HttpRequest& request) {
+    const std::string_view hash = query_param(request.query, "hash");
+    const std::string_view token = query_param(request.query, "token");
+    const std::string_view session = query_param(request.query, "session");
+    if (!valid_hash(hash) || token.empty() || session != session_id_) {
+        ++stats_.rejected;
+        return make_error(401, "Unauthorized", "invalid chunk ticket");
+    }
+    const std::string digest = base::sha256(request.body).hex();
+    const SessionError state = session_.receive_chunk(hash, token, digest);
+    if (state != SessionError::Ok) {
+        ++stats_.rejected;
+        return make_error(session_error_status(state), "Unprocessable Entity",
+                          "chunk rejected by session state machine");
+    }
+    if (!store_chunk(hash, request.body)) {
+        ++stats_.rejected;
+        return make_error(500, "Internal Server Error", "cannot store chunk");
+    }
+    ++stats_.chunks;
+    stats_.bytes += request.body.size();
+    if (session_.missing().empty()) {
+        stats_.completed = write_received_manifest();
+    }
+    return json_ok("{\"received\":true}");
+}
+
+bool LanSyncServer::store_chunk(std::string_view hash, std::string_view bytes) {
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::path{out_dir_} / "chunks";
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return false;
+    const std::filesystem::path final_path = dir / std::string{hash};
+    const std::filesystem::path tmp_path = dir / (std::string{hash} + ".tmp");
+    {
+        std::ofstream out{tmp_path, std::ios::binary | std::ios::trunc};
+        if (!out) return false;
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!out.good()) return false;
+    }
+    if (std::rename(tmp_path.string().c_str(), final_path.string().c_str()) != 0) {
+        std::error_code ignored;
+        std::filesystem::remove(tmp_path, ignored);
+        return false;
+    }
+    return true;
+}
+
+bool LanSyncServer::write_received_manifest() {
+    std::error_code ec;
+    std::filesystem::create_directories(out_dir_, ec);
+    if (ec) return false;
+    Json chunks = Json::array_value();
+    for (const auto& hash : session_.tickets()) chunks.push(Json::string_value(hash));
+    Json root = Json::object_value();
+    root.set("bytes", Json::int_value(static_cast<std::int64_t>(stats_.bytes)));
+    root.set("chunks", std::move(chunks));
+    root.set("sessionId", Json::string_value(session_id_));
+    const std::filesystem::path path = std::filesystem::path{out_dir_} / "received.json";
+    std::ofstream out{path, std::ios::binary | std::ios::trunc};
+    if (!out) return false;
+    const std::string body = root.encode();
+    out.write(body.data(), static_cast<std::streamsize>(body.size()));
+    return out.good();
+}
+
+int LanSyncServer::serve(std::string_view bind_ip, std::uint16_t port,
+                         std::size_t max_requests) {
+    if (!init_stack()) {
+        std::fprintf(stderr, "lan-serve: socket stack unavailable\n");
+        return 1;
+    }
+    const Destination bind = make_ipv4(bind_ip, port);
+    std::string error;
+    Socket listener = listen_local(bind, &error);
+    if (!listener.valid()) {
+        std::fprintf(stderr, "lan-serve: %s\n", error.c_str());
+        shutdown_stack();
+        return 1;
+    }
+    std::printf("lan-serve: listening on %.*s:%u (max %zu requests)\n",
+                static_cast<int>(bind_ip.size()), bind_ip.data(), static_cast<unsigned>(port),
+                max_requests);
+    int rc = 0;
+    while (!stop_ && max_requests > 0) {
+        --max_requests;
+        Destination peer{};
+        Socket connection = accept_local(listener, &peer, &error);
+        if (!connection.valid()) {
+            if (!error.empty()) {
+                std::fprintf(stderr, "lan-serve: %s\n", error.c_str());
+                ++stats_.rejected;
+            }
+            continue;   // bounded: max_requests counts every accept attempt
+        }
+        const std::string raw = receive_http(connection, &error);
+        if (raw.empty()) {
+            std::fprintf(stderr, "lan-serve: %s\n", error.c_str());
+            continue;
+        }
+        const auto request = parse_http_request(raw);
+        const HttpResponse response = request ? handle(*request)
+                                              : make_error(400, "Bad Request", "malformed HTTP");
+        if (!request) ++stats_.rejected;
+        if (!send_all(connection, response.serialize(), &error)) {
+            std::fprintf(stderr, "lan-serve: %s\n", error.c_str());
+            rc = 1;
+        }
+    }
+    shutdown_stack();
+    std::printf("lan-serve: PASS (%zu requests, %zu chunks, %zu bytes, %zu rejected)\n",
+                stats_.requests, stats_.chunks, stats_.bytes, stats_.rejected);
+    if (!stats_.completed) {
+        std::fprintf(stderr, "lan-serve: session did not complete\n");
+        return 1;
+    }
+    return rc;
+}
+
+} // namespace aster::sync::lan

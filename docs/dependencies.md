@@ -32,3 +32,7 @@
 | HyperFormula 4.x | Switched to a proprietary license on 2026-12-02, breaking the all-open-source requirement |
 | Aspose / Spire | Commercial licensing, incompatible with all-open-source |
 | System dynamically linked zlib / libzip | Inconsistent versions across three platforms; fails the vendored exit criterion |
+| OpenSSL / Qt Network for S1 mTLS | Not yet vendored; the vendoring / minimal-PKI decision is still open (see ADR-010 and ADR-014) |
+
+The S3 LAN bearer uses only OS socket APIs (POSIX sockets / Winsock2) inside the separate
+`aster-sync` process; it introduces no new third-party dependency and no symbol in any CORE target.

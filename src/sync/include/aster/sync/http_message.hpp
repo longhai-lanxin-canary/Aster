@@ -31,6 +31,8 @@ struct HttpResponse {
 };
 
 ASTER_API std::optional<HttpRequest> parse_http_request(std::string_view raw);
+/// 解析 HTTP/1.1 响应（S3 链路客户端用）；纯字符串层，不触碰任何 socket
+ASTER_API std::optional<HttpResponse> parse_http_response(std::string_view raw);
 ASTER_API ApiRoute match_route(const HttpRequest& request) noexcept;
 ASTER_API std::string_view route_path(ApiRoute route) noexcept;
 ASTER_API std::string_view query_param(std::string_view query, std::string_view key) noexcept;

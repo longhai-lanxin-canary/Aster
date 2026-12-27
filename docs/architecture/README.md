@@ -7,6 +7,7 @@
 | [../fidelity-matrix.md](../fidelity-matrix.md) | Format fidelity matrix and tri-state conventions |
 | [../performance-baselines.md](../performance-baselines.md) | Performance baselines (target values, not yet measured) and ratchet mechanism |
 | [../adr/README.md](../adr/README.md) | Architecture Decision Record (ADR) index |
+| [lan-transport-skeleton.md](lan-transport-skeleton.md) | S3 LAN transport bearer implementation notes and open items |
 | [../decisions/tech-stack-workload-comparison.md](../decisions/tech-stack-workload-comparison.md) *(Chinese archive)* | Workload comparison across six language stacks and partial-replacement analysis |
 
 ## Architecture in One Sentence
@@ -37,7 +38,8 @@ compatibility and "offline by construction" as a hard constraint across the enti
 - ✅ **Transport-independent CAS payload layer**: `aster::sync::bundle` packs an OPC package into a deterministic manifest (`parts[]`, ZIP metadata, per-part chunk hashes, version vector) plus `chunks/<sha256>` entries; `apply_bundle` verifies every chunk and part hash before rebuilding the package. `aster-sync bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff` close the `docx → .asterpack → docx` loop; a one-paragraph edit requires fetching **1 chunk**; no new dependency, no socket
 - ✅ **Receiving sync library (S5 data layer)**: `SyncLibrary` persists `.aster-sync/state.json` deterministically, decides adopt / keep-local / conflict-copy / no-change from version vectors, writes `<stem>.aster-conflict-<UTC>-<device>.<ext>` copies without ever overwriting the local file, resolves delete-vs-modify in favour of modification, keeps tombstones for 90 days, and runs the `docx-import` fidelity gate (`Dropped=0`, whole-package coverage) before an atomic temp+rename promotion. CLI: `library-apply` / `library-state` / `library-delete`
 - ✅ **Preferences database (S2 data layer)**: `PrefsDatabase` persists `prefs.db` deterministically, applies field-level HLC LWW with tombstone propagation through a deterministic user-scope interchange bundle, never exports or merges `device`-scoped entries, auto-snapshots before each change, prunes snapshots after 30 days and rolls back with fresh `(now, device)` clocks. CLI: `prefs-set` / `prefs-remove` / `prefs-show` / `prefs-export` / `prefs-import` / `prefs-rollback`
-- ✅ 1571 unit-test assertions (96 new preference assertions), offline symbol audit and `unshare -n` CI unchanged for document binaries
+- ✅ **S3 LAN bearer (SYNC process only)**: `LanLinkTransport` (first real `ILinkTransport`) and a bounded opt-in receiver drive `info` / `prepare-sync` / `chunk` / `cancel` over local TCP; egress checked before `connect()`, peers checked on `accept()`, deterministic chunk tokens and SHA-256 per chunk, chunk bytes verified identical end-to-end in CI. No new dependency; CORE targets keep zero network symbols. Details: [lan-transport-skeleton.md](lan-transport-skeleton.md)
+- ✅ 1586 unit-test assertions (15 new HTTP-response / LAN-layer assertions), CORE strict symbol audit plus SYNC local-link allowlist, and `unshare -n` CI unchanged for document binaries
 
 Not yet delivered (Phase 1+):
 

@@ -1,4 +1,8 @@
-add_executable(aster_sync main.cpp)
+add_executable(aster_sync
+    main.cpp
+    lan_socket.cpp
+    lan_link.cpp
+    lan_server.cpp)
 
 target_link_libraries(aster_sync
     PRIVATE
@@ -7,9 +11,14 @@ target_link_libraries(aster_sync
         aster_platform
         aster_compile_options)
 
+if(WIN32)
+    target_link_libraries(aster_sync PRIVATE ws2_32)
+endif()
+
 set_target_properties(aster_sync PROPERTIES OUTPUT_NAME "aster-sync")
 
-# S0 阶段 aster-sync 是纯数据/策略进程，尚未引入任何 socket。
-# 分类为 SYNC 供后续 S1 起使用「仅本地 API」白名单门禁；当前仍执行严格扫描。
+# S3 起 aster-sync 是唯一允许本地链路 API 的进程（ADR-013）：
+# socket 代码只存在于本目录，文档核心与 aster_sync_core 仍保持零网络符号。
+# 分类为 SYNC，由 check_symbols.py 的本地链路白名单按目标精确放行。
 aster_assert_offline(aster_sync)
 aster_classify_offline_target(aster_sync SYNC)

@@ -18,7 +18,7 @@ jobs:
       - name: 扫描所有产物的未定义符号（CORE / SYNC 分类）
         run: |
           python3 tools/offline-check/check_symbols.py \
-            --class-file build/offline-targets.json \
+            --class-file build/offline-targets.json --allow-local \
             build/tools/asterc/asterc \
             build/tools/astersync/aster-sync \
             build/tests/aster_unit_tests \
@@ -30,5 +30,6 @@ jobs:
           ./build/tools/astersync/aster-sync trust-check
           ./build/tools/astersync/aster-sync session-check
           ./build/tools/astersync/aster-sync http-check
+          ./build/tools/astersync/aster-sync lan-check
       - name: 禁用网络命名空间运行
         run: bash tools/offline-check/check_network.sh build

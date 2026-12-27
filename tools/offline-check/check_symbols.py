@@ -26,11 +26,18 @@ FORBIDDEN = [
 ]
 PATTERNS = [re.compile(p) for p in FORBIDDEN]
 
-# S0 为空：aster-sync 尚未引入任何网络 API。S1 落地链路本地传输时在此登记允许符号。
-SYNC_LOCAL_ALLOWLIST: list[str] = []
+# S3 起仅允许 SYNC 分类目标（aster-sync）使用下列本地链路 API。
+# 白名单按目标精确匹配：CORE 目标（文档核心 + aster_sync_core）永远执行严格扫描。
+# 任何新增符号都要在此登记并说明用途，禁止整类放行。
+SYNC_LOCAL_ALLOWLIST: list[str] = [
+    "socket", "connect", "bind", "listen", "accept", "send", "recv",
+    "sendto", "recvfrom", "setsockopt", "getsockopt", "getsockname", "getpeername",
+    "shutdown", "closesocket", "WSAStartup", "WSACleanup", "WSAGetLastError",
+    "htons", "htonl", "ntohs", "ntohl",
+]
 
 
-def audit(binary: Path, allow_local: bool) -> list[str]:
+def audit(binary: Path, allow_local: bool, sync_names: set[str]) -> list[str]:
     if not binary.exists():
         return [f"{binary}: 文件不存在"]
     try:
@@ -42,7 +49,9 @@ def audit(binary: Path, allow_local: bool) -> list[str]:
     hits: list[str] = []
     for line in out.splitlines():
         symbol = line.split()[-1] if line.split() else ""
-        if allow_local and any(re.fullmatch(p, symbol) for p in SYNC_LOCAL_ALLOWLIST):
+        base = symbol.split("@", 1)[0]   # ELF 版本后缀，如 socket@GLIBC_2.2.5
+        if (allow_local and binary.stem in sync_names
+                and any(re.fullmatch(p, base) for p in SYNC_LOCAL_ALLOWLIST)):
             continue
         for pat in PATTERNS:
             if pat.search(symbol):
@@ -54,9 +63,15 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Aster 离线符号审计")
     ap.add_argument("binaries", nargs="*", help="待扫描的二进制/静态库")
     ap.add_argument("--class-file", help="CMake 生成的目标分类清单 JSON")
-    ap.add_argument("--allow-local", action="store_true", help="允许 SYNC 本地链路白名单")
+    ap.add_argument("--allow-local", action="store_true",
+                    help="仅对 --class-file 中 SYNC 分类目标启用本地链路白名单")
     args = ap.parse_args()
 
+    if args.allow_local and not args.class_file:
+        print("--allow-local 必须配合 --class-file 使用，避免无分类放宽", file=sys.stderr)
+        return 2
+
+    sync_names: set[str] = set()
     if args.class_file:
         path = Path(args.class_file)
         if not path.exists():
@@ -65,7 +80,11 @@ def main() -> int:
         manifest = json.loads(path.read_text(encoding="utf-8"))
         core = manifest.get("core", [])
         sync = manifest.get("sync", [])
-        print(f"目标分类: CORE={len(core)} SYNC={len(sync)} (白名单={len(SYNC_LOCAL_ALLOWLIST)})")
+        for name in sync:
+            sync_names.add(name)
+            sync_names.add(name.replace("_", "-"))
+        print(f"目标分类: CORE={len(core)} SYNC={len(sync)} "
+              f"(白名单={len(SYNC_LOCAL_ALLOWLIST)}, 仅对 SYNC 生效)")
         if not core:
             print("分类清单缺少 CORE 目标", file=sys.stderr)
             return 2
@@ -76,13 +95,14 @@ def main() -> int:
         return 2
     violations: list[str] = []
     for target in targets:
-        violations.extend(audit(target, args.allow_local))
+        violations.extend(audit(target, args.allow_local, sync_names))
     if violations:
         print("离线符号审计失败：")
         for v in violations:
             print("  -", v)
         return 1
-    print(f"离线符号审计通过：{len(targets)} 个二进制，0 个网络符号")
+    scope = "CORE 严格 / SYNC 本地链路白名单" if args.allow_local else "全部严格"
+    print(f"离线符号审计通过：{len(targets)} 个二进制，0 个网络符号（{scope}）")
     return 0
 
 

@@ -20,6 +20,7 @@ void register_sync_s1_tests();
 void register_sync_bundle_tests();
 void register_sync_library_tests();
 void register_sync_prefs_tests();
+void register_sync_lan_tests();
 
 int main() {
     ASTER_CASE("base: Result / MemoryStorage / bytes_equal", test_base);
@@ -42,5 +43,6 @@ int main() {
     register_sync_bundle_tests();
     register_sync_library_tests();
     register_sync_prefs_tests();
+    register_sync_lan_tests();
     return ::aster::test::summary();
 }

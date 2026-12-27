@@ -236,6 +236,11 @@ Idempotent operations with session IDs and local dedup cache; link drop keeps th
 | S5 · Conflict & resume | Version vectors, conflict copies, tombstones, chunk resume | All six pairs: divergent edits preserve both versions, zero silent overwrite; disconnect resumes with exact byte equality |
 | S6 · *Optional* Wi-Fi Direct accelerator | Linux D-Bus / Windows WinRT behind `ILinkTransport` | Uses identical protocol and UI; transparent fallback to S3; **excluded from unified release gate** |
 
+> **Implementation status**: an opt-in S3 LAN bearer now carries the REST/CAS route sequence over
+> local TCP inside `aster-sync` only (egress checked before `connect()`, bounded listener,
+> byte-identical chunk verification in CI). Certificates / mTLS, discovery and Bluetooth OOB remain
+> open. See [LAN Transport Bearer notes](lan-transport-skeleton.md).
+
 ---
 
 ## 10. Risk Register

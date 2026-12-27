@@ -16,19 +16,25 @@
 #include <aster/sync/protocol.hpp>
 #include <aster/sync/version_vector.hpp>
 
+#include "lan_link.hpp"
+#include "lan_server.hpp"
+#include "lan_socket.hpp"
+
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace {
 
-constexpr std::string_view kVersion = "0.1.0-s1";
+constexpr std::string_view kVersion = "0.1.0-s3";
 
 bool read_file(const char* path, aster::base::ByteBuffer& out) {
     std::ifstream in{path, std::ios::binary};
@@ -49,7 +55,7 @@ bool write_file(const char* path, const aster::base::ByteBuffer& bytes) {
 
 void print_help() {
     std::printf(
-        "aster-sync %.*s — scoped local sync helper (S0: no sockets yet)\n\n"
+        "aster-sync %.*s — scoped local sync helper (S3: opt-in local LAN bearer)\n\n"
         "  aster-sync --version           打印版本\n"
         "  aster-sync self-check          协议 / 策略 / 数据层自检\n"
         "  aster-sync protocol-vector     输出确定性协议向量与 SHA-256（跨三平台 CI 比对）\n"
@@ -57,6 +63,11 @@ void print_help() {
         "  aster-sync trust-check         TOFU / PIN / 双向确认 / 撤销 / 防重放自检\n"
         "  aster-sync session-check       单会话块交换、token、断点续传自检\n"
         "  aster-sync http-check          REST 解析、路由与错误响应自检\n"
+        "  aster-sync lan-check           LAN 承载门禁：公网目标拒绝、响应解析、无 DNS\n"
+        "  aster-sync lan-serve <bind-ip> <port> <out-dir> [max-requests]\n"
+        "                                     用户显式启动的有界接收端（默认仅本地地址）\n"
+        "  aster-sync lan-send <ip:port> <bundle.asterpack> [out-dir]\n"
+        "                                     经真实链路执行 info → prepare → chunk → cancel\n"
         "  aster-sync bundle-create <file.docx> <out.asterpack>\n"
         "                                     生成传输无关的 CAS 同步载荷\n"
         "  aster-sync bundle-inspect <file.asterpack>\n"
@@ -572,6 +583,188 @@ int prefs_rollback(const char* db_path, std::int64_t at_ms, std::int64_t now_ms)
     return 0;
 }
 
+std::string make_request(std::string_view method, std::string_view target,
+                         std::string_view body, std::string_view content_type) {
+    std::string out = std::string{method} + " " + std::string{target} + " HTTP/1.1\r\n";
+    out += "Host: localhost\r\n";
+    out += "Content-Type: " + std::string{content_type} + "\r\n";
+    out += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    out += "Connection: close\r\n\r\n";
+    out.append(body);
+    return out;
+}
+
+/// 一次 REST 往返 = 一次本地链路连接；目标在 connect() 之前经出口策略判定。
+std::optional<aster::sync::HttpResponse> lan_exchange(std::string_view target,
+                                                       std::string_view request,
+                                                       std::string* error) {
+    using namespace aster::sync;
+    lan::LanLinkTransport link;
+    if (!link.open(target)) {
+        *error = "open: " + link.last_error();
+        return std::nullopt;
+    }
+    const std::string raw = link.exchange(request);
+    if (raw.empty()) {
+        *error = "exchange: " + link.last_error();
+        return std::nullopt;
+    }
+    auto response = parse_http_response(raw);
+    if (!response) {
+        *error = "malformed HTTP response";
+        return std::nullopt;
+    }
+    return response;
+}
+
+int lan_check() {
+    using namespace aster::sync;
+    lan::LanLinkTransport link;
+    if (link.open("8.8.8.8:53317") || link.last_error().find("egress denied") == std::string::npos) {
+        std::fprintf(stderr, "lan-check: public destination was not denied before socket creation\n");
+        return 1;
+    }
+    std::string ip;
+    std::uint16_t port = 0;
+    if (!lan::split_target("127.0.0.1:53317", &ip, &port) || ip != "127.0.0.1" ||
+        port != kDefaultPort || lan::split_target("example.com:80", &ip, &port)) {
+        std::fprintf(stderr, "lan-check: target parser accepted a hostname\n");
+        return 1;
+    }
+    const HttpResponse ok;
+    const auto decoded = parse_http_response(ok.serialize());
+    if (!decoded || decoded->status != 200) {
+        std::fprintf(stderr, "lan-check: HTTP response parsing failed\n");
+        return 1;
+    }
+    std::printf("lan-check: PASS\n");
+    std::printf("  egress gate      : global destination denied before connect()\n");
+    std::printf("  addressing       : IPv4 literals only (no DNS / hostnames)\n");
+    std::printf("  bounded listener : opt-in, explicit bind address, peer policy check\n");
+    return 0;
+}
+
+int lan_serve(int argc, char** argv) {
+    if (argc < 5) {
+        print_help();
+        return 2;
+    }
+    const unsigned long port = std::strtoul(argv[3], nullptr, 10);
+    if (port == 0 || port > 65535ul) {
+        std::fprintf(stderr, "lan-serve: invalid port\n");
+        return 2;
+    }
+    const std::size_t max_requests = argc >= 6
+        ? static_cast<std::size_t>(std::strtoull(argv[5], nullptr, 10)) : 256u;
+    if (max_requests == 0) {
+        std::fprintf(stderr, "lan-serve: max-requests must be positive\n");
+        return 2;
+    }
+    aster::sync::lan::LanSyncServer server{"Aster LAN Receiver", "fp-lan-receiver", argv[4]};
+    return server.serve(argv[2], static_cast<std::uint16_t>(port), max_requests);
+}
+
+int lan_send(const char* target, const char* bundle_path, const char* out_dir) {
+    using aster::base::ByteBuffer;
+    using aster::base::ByteView;
+    using namespace aster::sync;
+    ByteBuffer raw;
+    if (!read_file(bundle_path, raw)) {
+        std::fprintf(stderr, "cannot read %s\n", bundle_path);
+        return 1;
+    }
+    const auto view = read_bundle(ByteView{raw.data(), raw.size()});
+    if (!view) {
+        std::fprintf(stderr, "bundle validation failed: %s\n", view.error().message.c_str());
+        return 1;
+    }
+    std::vector<std::string> hashes;
+    std::size_t total = 0;
+    for (const auto& [hash, bytes] : view.value().chunks) {
+        hashes.push_back(hash);
+        total += bytes.size();
+    }
+    std::string error;
+    const auto info = lan_exchange(target, make_request("GET", kRouteInfo, {}, "application/json"), &error);
+    if (!info || info->status != 200 || !InfoResponse::decode(info->body)) {
+        std::fprintf(stderr, "lan-send: GET /info failed (%s)\n", error.c_str());
+        return 1;
+    }
+
+    PrepareSyncRequest prep;
+    prep.sender_fingerprint = "lan-client";
+    prep.missing_hashes = hashes;
+    prep.version_vector = {{"lan-client", 1}};
+    const auto prepared = lan_exchange(
+        target, make_request("POST", kRoutePrepareSync, prep.encode(), "application/json"), &error);
+    if (!prepared || prepared->status != 200) {
+        std::fprintf(stderr, "lan-send: prepare-sync failed (%s)\n", error.c_str());
+        return 1;
+    }
+    const auto granted = PrepareSyncResponse::decode(prepared->body);
+    if (!granted || granted->granted_hashes.size() != hashes.size() ||
+        granted->tokens.size() != hashes.size()) {
+        std::fprintf(stderr, "lan-send: invalid prepare-sync response\n");
+        return 1;
+    }
+    for (std::size_t i = 0; i < hashes.size(); ++i) {
+        if (granted->granted_hashes[i] != hashes[i] ||
+            granted->tokens[i] != chunk_token(granted->session_id, hashes[i])) {
+            std::fprintf(stderr, "lan-send: non-deterministic chunk ticket\n");
+            return 1;
+        }
+    }
+
+    for (std::size_t i = 0; i < hashes.size(); ++i) {
+        const auto it = view.value().chunks.find(hashes[i]);
+        const std::string body{reinterpret_cast<const char*>(it->second.data()), it->second.size()};
+        const std::string route = std::string{kRouteChunk} + "?hash=" + hashes[i] +
+                                  "&token=" + granted->tokens[i] +
+                                  "&session=" + granted->session_id;
+        const auto reply = lan_exchange(
+            target, make_request("POST", route, body, "application/octet-stream"), &error);
+        if (!reply || reply->status != 200) {
+            std::fprintf(stderr, "lan-send: chunk %zu failed (%s)\n", i, error.c_str());
+            return 1;
+        }
+    }
+    const auto cancelled = lan_exchange(
+        target, make_request("POST", kRouteCancel, "{}", "application/json"), &error);
+    if (!cancelled || cancelled->status != 200) {
+        std::fprintf(stderr, "lan-send: cancel failed (%s)\n", error.c_str());
+        return 1;
+    }
+
+    if (out_dir != nullptr) {
+        const std::string manifest_path = std::string{out_dir} + "/received.json";
+        std::ifstream in{manifest_path, std::ios::binary};
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        const auto manifest = Json::parse(text);
+        const auto* chunks = manifest ? manifest->find("chunks") : nullptr;
+        if (chunks == nullptr || chunks->type() != JsonType::Array ||
+            chunks->as_array().size() != hashes.size()) {
+            std::fprintf(stderr, "lan-send: receiver manifest is incomplete\n");
+            return 1;
+        }
+        for (const auto& [hash, bytes] : view.value().chunks) {
+            ByteBuffer received;
+            const std::string path = std::string{out_dir} + "/chunks/" + hash;
+            if (!read_file(path.c_str(), received) ||
+                std::string{reinterpret_cast<const char*>(received.data()), received.size()} !=
+                    std::string{reinterpret_cast<const char*>(bytes.data()), bytes.size()}) {
+                std::fprintf(stderr, "lan-send: received chunk differs: %s\n", hash.c_str());
+                return 1;
+            }
+        }
+    }
+    std::printf("lan-send: PASS (%s)\n", target);
+    std::printf("  route           : info → prepare-sync → %zu chunk(s) → cancel\n", hashes.size());
+    std::printf("  tokens          : deterministic sha256(session:hash), verified\n");
+    std::printf("  transferred     : %zu bytes of original OPC CAS chunks\n", total);
+    if (out_dir != nullptr) std::printf("  receiver        : every chunk byte-identical\n");
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -589,6 +782,12 @@ int main(int argc, char** argv) {
     if (cmd == "trust-check") return trust_check();
     if (cmd == "session-check") return session_check();
     if (cmd == "http-check") return http_check();
+    if (cmd == "lan-check") return lan_check();
+    if (cmd == "lan-serve") return lan_serve(argc, argv);
+    if (cmd == "lan-send") {
+        return argc >= 4 ? lan_send(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr)
+                         : (print_help(), 2);
+    }
     if (cmd == "bundle-create") {
         return argc >= 4 ? bundle_create(argv[2], argv[3]) : (print_help(), 2);
     }
