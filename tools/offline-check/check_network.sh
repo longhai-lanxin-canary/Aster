@@ -5,8 +5,10 @@ set -euo pipefail
 BIN_DIR="${1:-build/dev}"
 BINARIES=(
   "${BIN_DIR}/tools/asterc/asterc"
+  "${BIN_DIR}/tools/astersync/aster-sync"
   "${BIN_DIR}/tests/aster_unit_tests"
 )
+SYNC_BIN="${BIN_DIR}/tools/astersync/aster-sync"
 
 for f in "${BINARIES[@]}"; do
   [[ -x "$f" ]] || { echo "缺少可执行文件: $f" >&2; exit 1; }
@@ -25,6 +27,8 @@ fi
 echo "[offline-audit] 运行于无网络命名空间 (unshare -n)"
 unshare -n "${BINARIES[0]}" offline-check
 unshare -n "${BINARIES[0]}" info
-unshare -n "${BINARIES[1]}"
+unshare -n "${SYNC_BIN}" self-check
+unshare -n "${SYNC_BIN}" egress-check
+unshare -n "${BINARIES[2]}"
 python3 tools/offline-check/check_symbols.py "${BINARIES[@]}"
 echo "[offline-audit] 全部通过"

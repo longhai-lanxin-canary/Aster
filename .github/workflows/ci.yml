@@ -40,6 +40,15 @@ jobs:
           ./build/tools/asterc/asterc --version
           ./build/tools/asterc/asterc offline-check
           ./build/tools/asterc/asterc info
+          ./build/tools/astersync/aster-sync --version
+          ./build/tools/astersync/aster-sync self-check
+
+      - name: 统一协议向量与出口拒绝门禁 (U1 / P1')
+        if: runner.os == 'Linux'
+        run: |
+          ./build/tools/astersync/aster-sync egress-check
+          ./build/tools/astersync/aster-sync protocol-vector > /tmp/aster-vector.txt
+          python3 -c "import hashlib,pathlib; p=pathlib.Path('/tmp/aster-vector.txt').read_text().strip().splitlines(); assert len(p)==2; assert hashlib.sha256(p[0].encode()).hexdigest()==p[1]; assert p[1]=='01599c9fe299b6ea818bf8f78e305f1cf05245cf015547c0a66400bc772a289c'; print('protocol vector: cross-platform deterministic, digest ok')"
 
       - name: 往返验证框架自检（合成样例）
         if: runner.os == 'Linux'

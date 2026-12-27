@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""构建期离线符号审计（P1：离线是构建产物）。
+"""构建期离线符号审计（ADR-009 / ADR-013：离线是构建产物）。
 
-扫描指定二进制的未定义符号，若出现网络 API 则失败退出。
-用法: check_symbols.py <binary> [binary ...]
+CORE 类目标（文档核心）永久禁止任何网络符号；SYNC 类目标（aster-sync）从 S1 起
+仅允许「本地链路 API」白名单，S0 阶段白名单为空，因此两类审计口径相同。
+
+用法:
+  check_symbols.py <binary> [binary ...]
+  check_symbols.py --class-file build/offline-targets.json <binary> [binary ...]
+  check_symbols.py --allow-local <binary> [binary ...]
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import re
 import subprocess
 import sys
@@ -19,17 +26,24 @@ FORBIDDEN = [
 ]
 PATTERNS = [re.compile(p) for p in FORBIDDEN]
 
+# S0 为空：aster-sync 尚未引入任何网络 API。S1 落地链路本地传输时在此登记允许符号。
+SYNC_LOCAL_ALLOWLIST: list[str] = []
 
-def audit(binary: Path) -> list[str]:
+
+def audit(binary: Path, allow_local: bool) -> list[str]:
     if not binary.exists():
         return [f"{binary}: 文件不存在"]
     try:
-        out = subprocess.check_output(["nm", "-u", str(binary)], text=True, stderr=subprocess.DEVNULL)
+        out = subprocess.check_output(
+            ["nm", "-u", str(binary)], text=True, stderr=subprocess.DEVNULL
+        )
     except (OSError, subprocess.CalledProcessError) as exc:
         return [f"{binary}: nm 执行失败 ({exc})"]
     hits: list[str] = []
     for line in out.splitlines():
         symbol = line.split()[-1] if line.split() else ""
+        if allow_local and any(re.fullmatch(p, symbol) for p in SYNC_LOCAL_ALLOWLIST):
+            continue
         for pat in PATTERNS:
             if pat.search(symbol):
                 hits.append(f"{binary.name}: 禁止的网络符号 {symbol}")
@@ -37,13 +51,32 @@ def audit(binary: Path) -> list[str]:
 
 
 def main() -> int:
-    targets = [Path(p) for p in sys.argv[1:]]
+    ap = argparse.ArgumentParser(description="Aster 离线符号审计")
+    ap.add_argument("binaries", nargs="*", help="待扫描的二进制/静态库")
+    ap.add_argument("--class-file", help="CMake 生成的目标分类清单 JSON")
+    ap.add_argument("--allow-local", action="store_true", help="允许 SYNC 本地链路白名单")
+    args = ap.parse_args()
+
+    if args.class_file:
+        path = Path(args.class_file)
+        if not path.exists():
+            print(f"分类清单不存在: {path}", file=sys.stderr)
+            return 2
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        core = manifest.get("core", [])
+        sync = manifest.get("sync", [])
+        print(f"目标分类: CORE={len(core)} SYNC={len(sync)} (白名单={len(SYNC_LOCAL_ALLOWLIST)})")
+        if not core:
+            print("分类清单缺少 CORE 目标", file=sys.stderr)
+            return 2
+
+    targets = [Path(p) for p in args.binaries]
     if not targets:
-        print("用法: check_symbols.py <binary> [binary ...]", file=sys.stderr)
+        print("用法: check_symbols.py [--class-file ...] <binary> [binary ...]", file=sys.stderr)
         return 2
     violations: list[str] = []
     for target in targets:
-        violations.extend(audit(target))
+        violations.extend(audit(target, args.allow_local))
     if violations:
         print("离线符号审计失败：")
         for v in violations:

@@ -1,5 +1,6 @@
 add_library(aster_base STATIC
     src/logging.cpp
+    src/sha256.cpp
     src/storage.cpp)
 
 target_include_directories(aster_base

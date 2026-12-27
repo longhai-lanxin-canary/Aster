@@ -16,6 +16,10 @@ Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shel
 > Span anchoring is **multi-part**, and Preserve Bag byte coverage spans the **entire package**.
 > Pagination, full OOXML codecs (revisions / comments / nested tables), and the Qt UI are still at the
 > interface / minimal-implementation stage — **not yet suitable for daily document editing**.
+> In parallel, **Phase 6 / S0** has landed the scoped sync foundation: a separate `aster-sync` process with a
+> LocalSend-inspired unified protocol skeleton, deterministic JSON, SHA-256 CAS chunk index, version vectors,
+> HLC preference store, and a scoped egress policy — **still zero sockets**; see
+> [Offline P2P Sync Architecture](docs/architecture/offline-p2p-sync-design.md).
 > The roadmap is **exit-criteria driven**, with no calendar deadlines; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Three Non-Negotiable Principles
@@ -77,6 +81,8 @@ ctest --test-dir build --output-on-failure
 ./build/tools/asterc/asterc docx-insert-run sample.docx 0 1 "Inserted run" sample.ins.docx
 ./build/tools/asterc/asterc docx-set-run-style sample.ins.docx 0 1 fo:i true sample.style.docx
 ./build/tools/asterc/asterc docx-erase-run sample.style.docx 0 0 sample.final.docx
+./build/tools/astersync/aster-sync self-check
+./build/tools/astersync/aster-sync egress-check
 ./build/tools/asterc/asterc docx-insert-paragraph sample.docx 1 "New paragraph" sample.para.docx
 ./build/tools/asterc/asterc docx-erase-paragraph sample.docx 1 sample.paraerase.docx
 ./build/tools/asterc/asterc docx-table-edit sample.docx 0 insert-row 1 2 sample.tbl.docx
@@ -163,7 +169,9 @@ CMake Presets are also available: `cmake --preset dev` / `cmake --build --preset
 | `src/edit` | L4 | `aster_edit` | Command pattern and undo/redo stack |
 | `src/app` | L5 | `aster_shell` | Qt 6 desktop shell (optional build) |
 | `src/platform_impl` | L1 | `aster_platform` | Offline constraint guard and the single platform-specific implementation point |
+| `src/sync` | Sync (side process) | `aster_sync_core` | LocalSend-style unified protocol DTO, deterministic JSON, CAS chunk index, version vectors, HLC preference store, scoped egress policy — pure data layer, zero sockets in S0 |
 | `tools/asterc` | Tooling | `asterc` | Headless CLI for format conversion / batch processing / CI integration |
+| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; S0 provides `self-check` / `egress-check` / `protocol-vector` with no network capability yet |
 
 ## Key Design Decisions
 

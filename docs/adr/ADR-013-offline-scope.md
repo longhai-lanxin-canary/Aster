@@ -44,4 +44,12 @@ Refine the product guarantee to **"Zero Internet, Zero Cloud, Zero Ambient Liste
 
 ## Current Implementation Status
 
-⬜ Design only. No sync code, IPC, or policy enforcement has been implemented yet.
+✅ **S0 landed**: `aster-sync` is a separate opt-in executable; `aster_sync_core` is a pure-data library
+with zero network symbols. `cmake/OfflineVerify.cmake` writes `build/offline-targets.json` with CORE / SYNC
+classification; `tools/offline-check/check_symbols.py` supports `--class-file` and a `SYNC_LOCAL_ALLOWLIST`
+(currently empty). `aster-sync egress-check` enforces the pre-`connect()` destination policy (public DENY,
+local ALLOW), and `check_network.sh` runs the sync helper under `unshare -n`. CI asserts a deterministic
+`protocol-vector` SHA-256 for cross-platform uniformity.
+
+⬜ Pending S1: real socket interception (seccomp-bpf / WFP / macOS policy), local transport adapters,
+the IPC bridge to the document process, and the local-API allow-list entries.

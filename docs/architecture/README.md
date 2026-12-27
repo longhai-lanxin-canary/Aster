@@ -31,6 +31,9 @@ compatibility and "offline by construction" as a hard constraint across the enti
 - ✅ **Multi-part span anchoring**: referenced parts with `w:hdr` / `w:ftr` root containers produce `HeaderFooter` subtrees and independent spans, editable individually; all other parts are registered as `<name>#whole` opaque anchors, giving Preserve Bag coverage of 100% of decompressed package bytes
 - ✅ **Paragraph-level structural editing**: insertion uses a zero-length synthetic span (`begin == end`, bytes from `patched_bytes`), deletion writes an empty patch on the original span; inserted paragraphs remain editable and removable, with top-level-only scope enforced
 - ✅ Third-party dependency manifest in [docs/dependencies.md](../dependencies.md)
+- ✅ **Phase 6 / S0 sync foundation**: separate `aster-sync` process (opt-in, still zero sockets), `aster_sync_core` pure-data layer with LocalSend-style protocol DTOs, deterministic JSON codec, SHA-256 (`libaster_base`), 128 KiB CAS chunk index over `OpcPackage`, version vectors / conflict decisions, HLC field-level preference LWW with `device`-scope privacy, `ILinkTransport` + mock, and a scoped egress policy (public DENY / local ALLOW)
+- ✅ CORE / SYNC target classification (`build/offline-targets.json`), `egress-check` CI gate, and a deterministic `protocol-vector` with SHA-256 verified against `hashlib` — enforces U1 wire-protocol uniformity across platforms
+- ✅ 999 unit-test assertions (100 new sync assertions), offline symbol audit and `unshare -n` CI unchanged for document binaries
 
 Not yet delivered (Phase 1+):
 

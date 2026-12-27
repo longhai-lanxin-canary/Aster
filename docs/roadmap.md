@@ -107,7 +107,7 @@
 
 | Deliverable | Exit Criteria (identical on all six platform pairs) | Current Status |
 |---|---|---|
-| S0 · Scoped offline gates (`aster-sync` isolated process) | Document binaries keep 0 network symbols and unchanged `unshare -n` CI; new egress-denial test proves `aster-sync` cannot reach a globally routable address | ⬜ Design only |
+| S0 · Scoped offline gates (`aster-sync` isolated process) | Document binaries keep 0 network symbols and unchanged `unshare -n` CI; new egress-denial test proves `aster-sync` cannot reach a globally routable address | ✅ Landed: separate `aster-sync` target, CORE/SYNC classification, `egress-check`, deterministic `protocol-vector`, protocol/CAS/vector/prefs data layer, 999 assertions; **still zero sockets** |
 | S1 · Identity, LAN discovery, mTLS pinning + Bluetooth OOB | All six pairs: ECDSA self-signed cert in OS keystore; LocalSend-style multicast + subnet scan + manual IP; mutual TLS pinning; Bluetooth OOB fingerprint + 6-digit comparison + PIN; MITM / changed fingerprint / wrong PIN rejected | ⬜ Not started |
 | S2 · Preferences sync (`prefs.db`, HLC field-level LWW) | Concurrent offline edits converge deterministically; `device`-scoped settings (absolute paths, printers) never leave the machine; 30-day rollback verified | ⬜ Not started |
 | S3 · CAS document sync over LAN REST (`prepare-sync` / `chunk` / `cancel`) | All six pairs: 100 synthetic + real docx transferred; receiver passes `opc-roundtrip` + `docx-import` (`Dropped=0`, 100% package coverage); 1-paragraph edit on 10 MiB docx transfers < 5% of bytes; single-session 409 + nonce LRU | ⬜ Not started |

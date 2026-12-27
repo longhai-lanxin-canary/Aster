@@ -15,11 +15,17 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ninja-build binutils
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DASTER_BUILD_UI=OFF
       - run: cmake --build build --parallel
-      - name: 扫描所有产物的未定义符号
+      - name: 扫描所有产物的未定义符号（CORE / SYNC 分类）
         run: |
           python3 tools/offline-check/check_symbols.py \
+            --class-file build/offline-targets.json \
             build/tools/asterc/asterc \
+            build/tools/astersync/aster-sync \
             build/tests/aster_unit_tests \
             $(find build/src -name 'libaster_*.a')
+      - name: 出口拒绝门禁 (ADR-013)
+        run: |
+          ./build/tools/astersync/aster-sync self-check
+          ./build/tools/astersync/aster-sync egress-check
       - name: 禁用网络命名空间运行
         run: bash tools/offline-check/check_network.sh build

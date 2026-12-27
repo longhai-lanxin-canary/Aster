@@ -66,14 +66,28 @@ add_subdirectory(src/render)        # L3 显示列表
 add_subdirectory(src/format)        # 格式适配层 + Preserve Bag
 add_subdirectory(src/edit)          # L4 交互编辑
 add_subdirectory(src/app)           # L5 应用外壳（可选 Qt）
+add_subdirectory(src/sync)           # 同步核心（纯数据层，独立于分层链）
 
 if(ASTER_BUILD_TOOLS)
     add_subdirectory(tools/asterc)
+endif()
+
+if(ASTER_BUILD_SYNC)
+    add_subdirectory(tools/astersync)
 endif()
 
 if(ASTER_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# ADR-013：文档核心目标永久归入 CORE（零网络符号）；aster-sync 归入 SYNC（仅本地链路）。
+foreach(t aster_base aster_font aster_platform aster_model aster_formula
+        aster_layout aster_render aster_format aster_edit aster_shell asterc)
+    if(TARGET ${t})
+        aster_classify_offline_target(${t} CORE)
+    endif()
+endforeach()
+aster_write_offline_manifest()
 
 aster_print_config_summary()
