@@ -1,10 +1,13 @@
 add_library(aster_sync_core STATIC
     src/cas_index.cpp
     src/egress_policy.cpp
+    src/http_message.cpp
+    src/identity.cpp
     src/ilink_transport.cpp
     src/json.cpp
     src/prefs_store.cpp
     src/protocol.cpp
+    src/session.cpp
     src/version_vector.cpp)
 
 target_include_directories(aster_sync_core

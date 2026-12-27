@@ -50,4 +50,13 @@ Local-only sync between desktop devices has no cloud account or certificate auth
 
 ## Current Implementation Status
 
-⬜ Design only; no cryptography, keystore, or pairing implementation has been landed.
+🟡 **Trust/pairing data layer landed (S1, zero sockets)**: `TrustStore` implements TOFU public-key
+pinning, one-time 120 s invitations, PIN attempt limits, mutual confirmation before `Active`, atomic
+invitation consumption, revocation, and a 200-entry nonce LRU. `SyncSession` implements single-session
+(409), deterministic per-chunk tokens, checksum rejection (422) and resume. `http_message` implements
+LocalSend-style REST parsing, routing and error responses. `tools/astersync trust-check` /
+`session-check` / `http-check` are CI gates; the extended `protocol-vector` SHA-256 encodes the trust
+policy for cross-platform verification.
+
+⬜ Pending: real ECDSA certificate generation and OS keystore integration, actual mutual TLS,
+Bluetooth OOB handshake over RFCOMM, device PIN UI, and six-pair hardware verification.

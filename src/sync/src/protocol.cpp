@@ -1,7 +1,9 @@
 #include <aster/sync/protocol.hpp>
 
 #include <aster/base/sha256.hpp>
+#include <aster/sync/identity.hpp>
 #include <aster/sync/json.hpp>
+#include <aster/sync/session.hpp>
 
 #include <utility>
 
@@ -70,6 +72,40 @@ std::optional<DeviceInfo> DeviceInfo::decode(std::string_view text) {
     }
     if (d.version != kProtocolVersion) return std::nullopt;
     return d;
+}
+
+std::string InfoResponse::encode() const {
+    Json j = Json::object_value();
+    j.set("alias", Json::string_value(alias));
+    j.set("deviceType", Json::string_value(device_type));
+    j.set("download", Json::boolean_value(download));
+    j.set("fingerprint", Json::string_value(fingerprint));
+    j.set("version", Json::string_value(version));
+    return j.encode();
+}
+
+std::optional<InfoResponse> InfoResponse::decode(std::string_view text) {
+    auto root = Json::parse(text);
+    if (!root || root->type() != JsonType::Object) return std::nullopt;
+    const auto* alias = root->find("alias");
+    const auto* fp = root->find("fingerprint");
+    const auto* version = root->find("version");
+    if (alias == nullptr || fp == nullptr || version == nullptr ||
+        alias->type() != JsonType::Str || fp->type() != JsonType::Str ||
+        version->type() != JsonType::Str || version->as_string() != kProtocolVersion) {
+        return std::nullopt;
+    }
+    InfoResponse r;
+    r.alias = alias->as_string();
+    r.fingerprint = fp->as_string();
+    r.version = version->as_string();
+    if (const auto* dt = root->find("deviceType"); dt != nullptr && dt->type() == JsonType::Str) {
+        r.device_type = dt->as_string();
+    }
+    if (const auto* dl = root->find("download"); dl != nullptr && dl->type() == JsonType::Bool) {
+        r.download = dl->as_bool();
+    }
+    return r;
 }
 
 std::string PrepareSyncRequest::encode() const {
@@ -156,15 +192,37 @@ std::string protocol_test_vector() {
     resp.granted_hashes = req.missing_hashes;
     resp.tokens = {"token-a", "token-b"};
 
+    InfoResponse info;
+    info.alias = d.alias;
+    info.fingerprint = d.fingerprint;
+    Json routes = Json::array_value();
+    for (const auto r : {kRouteInfo, kRouteRegister, kRoutePrepareSync, kRouteChunk,
+                         kRouteCancel}) {
+        routes.push(Json::string_value(std::string{r}));
+    }
+    Json trust = Json::object_value();
+    trust.set("inviteTtlMs", Json::int_value(static_cast<std::int64_t>(kInviteTtlMs)));
+    trust.set("nonceCacheSize", Json::int_value(static_cast<std::int64_t>(kNonceCacheSize)));
+    trust.set("pinMaxAttempts", Json::int_value(static_cast<std::int64_t>(kPinMaxAttempts)));
+    Json session = Json::object_value();
+    session.set("chunkToken", Json::string_value(chunk_token(resp.session_id, "aabbccdd")));
+    session.set("sessionId", Json::string_value(resp.session_id));
+
     Json root = Json::object_value();
     root.set("apiPrefix", Json::string_value(std::string{kApiPrefix}));
     root.set("chunkSize", Json::int_value(static_cast<std::int64_t>(kChunkSize)));
     root.set("device", Json::parse(d.encode()).value_or(Json::null_value()));
+    root.set("httpRequest", Json::string_value(
+        "POST /api/aster/v1/register HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"));
+    root.set("info", Json::parse(info.encode()).value_or(Json::null_value()));
     root.set("multicastGroup", Json::string_value(std::string{kMulticastGroup}));
     root.set("port", Json::int_value(static_cast<std::int64_t>(kDefaultPort)));
     root.set("prepareRequest", Json::parse(req.encode()).value_or(Json::null_value()));
     root.set("prepareResponse", Json::parse(resp.encode()).value_or(Json::null_value()));
     root.set("protocolVersion", Json::string_value(std::string{kProtocolVersion}));
+    root.set("routes", std::move(routes));
+    root.set("session", std::move(session));
+    root.set("trustPolicy", std::move(trust));
     const std::string encoded = root.encode();
     return encoded + "\n" + base::sha256(encoded).hex();
 }

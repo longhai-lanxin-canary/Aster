@@ -27,5 +27,8 @@ jobs:
         run: |
           ./build/tools/astersync/aster-sync self-check
           ./build/tools/astersync/aster-sync egress-check
+          ./build/tools/astersync/aster-sync trust-check
+          ./build/tools/astersync/aster-sync session-check
+          ./build/tools/astersync/aster-sync http-check
       - name: 禁用网络命名空间运行
         run: bash tools/offline-check/check_network.sh build

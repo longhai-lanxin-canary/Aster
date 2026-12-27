@@ -13,6 +13,11 @@ namespace aster::sync {
 /// 统一线协议常量（U1：三平台完全一致，编码不含平台分支）
 inline constexpr std::string_view kProtocolVersion = "1.0";
 inline constexpr std::string_view kApiPrefix = "/api/aster/v1";
+inline constexpr std::string_view kRouteInfo = "/api/aster/v1/info";
+inline constexpr std::string_view kRouteRegister = "/api/aster/v1/register";
+inline constexpr std::string_view kRoutePrepareSync = "/api/aster/v1/prepare-sync";
+inline constexpr std::string_view kRouteChunk = "/api/aster/v1/chunk";
+inline constexpr std::string_view kRouteCancel = "/api/aster/v1/cancel";
 inline constexpr std::string_view kMulticastGroup = "224.0.0.167";
 inline constexpr std::uint16_t kDefaultPort = 53317;
 inline constexpr std::size_t kChunkSize = 128u * 1024u;
@@ -42,6 +47,18 @@ struct DeviceInfo {
 
     std::string encode() const;
     static std::optional<DeviceInfo> decode(std::string_view text);
+};
+
+/// LocalSend 风格 info 响应（发现阶段 GET /info）
+struct InfoResponse {
+    std::string alias;
+    std::string fingerprint;
+    std::string version{ kProtocolVersion };
+    std::string device_type{"desktop"};
+    bool download{false};
+
+    std::string encode() const;
+    static std::optional<InfoResponse> decode(std::string_view text);
 };
 
 /// prepare-sync：发送方提交部件清单、缺失块哈希、版本向量与可选 PIN

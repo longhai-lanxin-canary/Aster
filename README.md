@@ -18,7 +18,8 @@ Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shel
 > interface / minimal-implementation stage — **not yet suitable for daily document editing**.
 > In parallel, **Phase 6 / S0** has landed the scoped sync foundation: a separate `aster-sync` process with a
 > LocalSend-inspired unified protocol skeleton, deterministic JSON, SHA-256 CAS chunk index, version vectors,
-> HLC preference store, and a scoped egress policy — **still zero sockets**; see
+> HLC preference store, scoped egress policy, TOFU/PIN trust ledger, REST session state machine and HTTP
+> routing — **still zero sockets**; see
 > [Offline P2P Sync Architecture](docs/architecture/offline-p2p-sync-design.md).
 > The roadmap is **exit-criteria driven**, with no calendar deadlines; see [docs/roadmap.md](docs/roadmap.md).
 
@@ -83,6 +84,9 @@ ctest --test-dir build --output-on-failure
 ./build/tools/asterc/asterc docx-erase-run sample.style.docx 0 0 sample.final.docx
 ./build/tools/astersync/aster-sync self-check
 ./build/tools/astersync/aster-sync egress-check
+./build/tools/astersync/aster-sync trust-check
+./build/tools/astersync/aster-sync session-check
+./build/tools/astersync/aster-sync http-check
 ./build/tools/asterc/asterc docx-insert-paragraph sample.docx 1 "New paragraph" sample.para.docx
 ./build/tools/asterc/asterc docx-erase-paragraph sample.docx 1 sample.paraerase.docx
 ./build/tools/asterc/asterc docx-table-edit sample.docx 0 insert-row 1 2 sample.tbl.docx
@@ -171,7 +175,7 @@ CMake Presets are also available: `cmake --preset dev` / `cmake --build --preset
 | `src/platform_impl` | L1 | `aster_platform` | Offline constraint guard and the single platform-specific implementation point |
 | `src/sync` | Sync (side process) | `aster_sync_core` | LocalSend-style unified protocol DTO, deterministic JSON, CAS chunk index, version vectors, HLC preference store, scoped egress policy — pure data layer, zero sockets in S0 |
 | `tools/asterc` | Tooling | `asterc` | Headless CLI for format conversion / batch processing / CI integration |
-| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; S0 provides `self-check` / `egress-check` / `protocol-vector` with no network capability yet |
+| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check`. S1 data layer is complete but **still zero sockets** |
 
 ## Key Design Decisions
 

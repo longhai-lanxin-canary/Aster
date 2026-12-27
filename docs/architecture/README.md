@@ -33,7 +33,8 @@ compatibility and "offline by construction" as a hard constraint across the enti
 - ✅ Third-party dependency manifest in [docs/dependencies.md](../dependencies.md)
 - ✅ **Phase 6 / S0 sync foundation**: separate `aster-sync` process (opt-in, still zero sockets), `aster_sync_core` pure-data layer with LocalSend-style protocol DTOs, deterministic JSON codec, SHA-256 (`libaster_base`), 128 KiB CAS chunk index over `OpcPackage`, version vectors / conflict decisions, HLC field-level preference LWW with `device`-scope privacy, `ILinkTransport` + mock, and a scoped egress policy (public DENY / local ALLOW)
 - ✅ CORE / SYNC target classification (`build/offline-targets.json`), `egress-check` CI gate, and a deterministic `protocol-vector` with SHA-256 verified against `hashlib` — enforces U1 wire-protocol uniformity across platforms
-- ✅ 999 unit-test assertions (100 new sync assertions), offline symbol audit and `unshare -n` CI unchanged for document binaries
+- ✅ **S1 data layer (zero sockets)**: `TrustStore` with TOFU public-key pinning, one-time 120 s invitations, PIN attempts, mutual confirmation, revocation and a 200-entry nonce LRU; deterministic `SyncSession` (single-session 409, `sha256(session:hash)` chunk tokens, checksum rejection, resume); LocalSend-style HTTP request/response parsing, five REST routes and error responses; `InfoResponse` DTO. CLI adds `trust-check` / `session-check` / `http-check`; `protocol-vector` extended with trust policy, routes and token vector
+- ✅ 1299 unit-test assertions (300 new sync assertions), offline symbol audit and `unshare -n` CI unchanged for document binaries
 
 Not yet delivered (Phase 1+):
 
