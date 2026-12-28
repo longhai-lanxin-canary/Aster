@@ -242,8 +242,10 @@ Idempotent operations with session IDs and local dedup cache; link drop keeps th
 > with byte-identical docx verification in CI). **S4** adds the interface whitelist (VPN /
 > container-bridge / public refused by name and address, enforced on every bind), `lan-discover`
 > (explicit targets or `/24`-bounded scan on a whitelisted subnet), metadata-only `POST /register`
-> and the identical `lan-guide` hotspot text. Certificates / mTLS, UDP multicast and Bluetooth OOB
-> remain open. See [LAN Transport Bearer notes](lan-transport-skeleton.md).
+> and the identical `lan-guide` hotspot text, plus bounded UDP multicast announcements on
+> `224.0.0.167:53317` (`lan-announce` / `lan-listen`, TTL=1, explicit windows, no ambient
+> listening). Certificates / mTLS and Bluetooth OOB remain open. See
+> [LAN Transport Bearer notes](lan-transport-skeleton.md).
 
 ---
 

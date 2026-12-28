@@ -3,6 +3,7 @@
 #include "lan_interface.hpp"
 
 #include <aster/sync/interface_policy.hpp>
+#include <aster/sync/multicast.hpp>
 #include <aster/sync/protocol.hpp>
 
 #include <array>
@@ -464,6 +465,205 @@ std::string receive_http(const Socket& socket, std::string* error) {
         return {};
     }
     return raw.substr(0, expected);
+}
+
+namespace {
+
+bool local_interface_allowed(const Destination& local, std::string* error) {
+    if (local.family != AddressFamily::IPv4 || is_multicast(local) ||
+        evaluate_egress(local) != EgressVerdict::Allow) {
+        if (error != nullptr) *error = "multicast: local address is not an allowed IPv4 interface";
+        return false;
+    }
+    std::string enum_error;
+    const auto interfaces = enumerate_interfaces(&enum_error);
+    if (!enum_error.empty() || !bind_address_allowed(interfaces, local)) {
+        if (error != nullptr) {
+            *error = "multicast: interface is not whitelisted (VPN / container bridge / public)";
+        }
+        return false;
+    }
+    return true;
+}
+
+Socket make_udp_socket(std::string* error) {
+#ifdef _WIN32
+    const SOCKET fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#else
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+#endif
+    if (static_cast<NativeSocket>(fd) == kInvalidSocket) {
+        if (error != nullptr) *error = error_text("socket() failed", last_error());
+        return {};
+    }
+    return Socket{static_cast<NativeSocket>(fd)};
+}
+
+template <typename T>
+bool set_ip_opt(const Socket& socket, int option, T value, std::string_view what,
+                std::string* error) {
+#ifdef _WIN32
+    const char* ptr = reinterpret_cast<const char*>(&value);
+    const int len = static_cast<int>(sizeof(value));
+    const int rc = ::setsockopt(static_cast<SOCKET>(socket.get()), IPPROTO_IP, option, ptr, len);
+#else
+    const int rc = ::setsockopt(static_cast<int>(socket.get()), IPPROTO_IP, option,
+                                &value, static_cast<socklen_t>(sizeof(value)));
+#endif
+    if (rc != 0) {
+        if (error != nullptr) *error = error_text(what, last_error());
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+Socket multicast_sender(const Destination& local, std::string* error) {
+    if (!local_interface_allowed(local, error)) return {};
+    Socket socket = make_udp_socket(error);
+    if (!socket.valid()) return {};
+    // TTL=1 keeps announcements on the local link; LOOP=1 makes loopback self-check possible.
+    // Winsock expects a DWORD for these two options, POSIX a single byte.
+#ifdef _WIN32
+    const DWORD ttl = 1u, loop = 1u;
+#else
+    const unsigned char ttl = 1u, loop = 1u;
+#endif
+    if (!set_ip_opt(socket, IP_MULTICAST_TTL, ttl, "IP_MULTICAST_TTL failed", error) ||
+        !set_ip_opt(socket, IP_MULTICAST_LOOP, loop, "IP_MULTICAST_LOOP failed", error)) {
+        return {};
+    }
+    in_addr iface{};
+    iface.s_addr = htonl(packed_ipv4(local));
+    if (!set_ip_opt(socket, IP_MULTICAST_IF, iface, "IP_MULTICAST_IF failed", error)) return {};
+    set_timeouts(socket.get());
+    return socket;
+}
+
+bool multicast_send(const Socket& socket, const Destination& group,
+                    std::string_view payload, std::string* error) {
+    if (!is_multicast(group) || evaluate_egress(group) != EgressVerdict::Allow ||
+        payload.empty() || payload.size() > kMaxAnnouncementBytes) {
+        if (error != nullptr) *error = "multicast: invalid group or oversized announcement";
+        return false;
+    }
+    const sockaddr_in addr = make_addr(group);
+    const std::int64_t length = static_cast<std::int64_t>(payload.size());
+    const std::int64_t sent = static_cast<std::int64_t>(::sendto(
+#ifdef _WIN32
+        static_cast<SOCKET>(socket.get()),
+#else
+        static_cast<int>(socket.get()),
+#endif
+        payload.data(),
+#ifdef _WIN32
+        static_cast<int>(length),
+#else
+        static_cast<std::size_t>(length),
+#endif
+        0, reinterpret_cast<const sockaddr*>(&addr),
+        static_cast<int>(sizeof(addr))));
+    if (sent != length) {
+        if (error != nullptr) *error = error_text("sendto() failed", last_error());
+        return false;
+    }
+    return true;
+}
+
+Socket multicast_listener(const Destination& local, const Destination& group,
+                          int timeout_ms, std::string* error) {
+    if (!local_interface_allowed(local, error)) return {};
+    if (!is_multicast(group) || evaluate_egress(group) != EgressVerdict::Allow ||
+        timeout_ms <= 0 || timeout_ms > 30000) {
+        if (error != nullptr) *error = "multicast: invalid group or discovery window";
+        return {};
+    }
+    Socket socket = make_udp_socket(error);
+    if (!socket.valid()) return {};
+#ifdef _WIN32
+    const char reuse = 1;
+    (void)::setsockopt(static_cast<SOCKET>(socket.get()), SOL_SOCKET, SO_REUSEADDR, &reuse,
+                       static_cast<int>(sizeof(reuse)));
+#else
+    const int reuse = 1;
+    (void)::setsockopt(static_cast<int>(socket.get()), SOL_SOCKET, SO_REUSEADDR, &reuse,
+                       static_cast<socklen_t>(sizeof(reuse)));
+#endif
+    // Bind the discovery port only; membership is scoped to the whitelisted interface,
+    // so no group traffic from other interfaces is accepted.
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(group.port);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (::bind(
+#ifdef _WIN32
+            static_cast<SOCKET>(socket.get()),
+#else
+            static_cast<int>(socket.get()),
+#endif
+            reinterpret_cast<const sockaddr*>(&addr), static_cast<int>(sizeof(addr))) != 0) {
+        if (error != nullptr) *error = error_text("bind() failed", last_error());
+        return {};
+    }
+    ip_mreq mreq{};
+    mreq.imr_multiaddr.s_addr = htonl(packed_ipv4(group));
+    mreq.imr_interface.s_addr = htonl(packed_ipv4(local));
+    if (!set_ip_opt(socket, IP_ADD_MEMBERSHIP, mreq, "IP_ADD_MEMBERSHIP failed", error)) return {};
+#ifdef _WIN32
+    const DWORD ms = static_cast<DWORD>(timeout_ms);
+    (void)::setsockopt(static_cast<SOCKET>(socket.get()), SOL_SOCKET, SO_RCVTIMEO,
+                       reinterpret_cast<const char*>(&ms), static_cast<int>(sizeof(ms)));
+#else
+    timeval tv{};
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    (void)::setsockopt(static_cast<int>(socket.get()), SOL_SOCKET, SO_RCVTIMEO, &tv,
+                       static_cast<socklen_t>(sizeof(tv)));
+#endif
+    return socket;
+}
+
+std::string multicast_receive(const Socket& socket, Destination* peer, std::string* error) {
+    std::array<char, kMaxAnnouncementBytes + 1u> buffer{};
+    sockaddr_in from{};
+#ifdef _WIN32
+    int from_len = static_cast<int>(sizeof(from));
+    const SOCKET fd = static_cast<SOCKET>(socket.get());
+    const std::int64_t n = static_cast<std::int64_t>(
+        ::recvfrom(fd, buffer.data(), static_cast<int>(buffer.size()), 0,
+                   reinterpret_cast<sockaddr*>(&from), &from_len));
+#else
+    socklen_t from_len = static_cast<socklen_t>(sizeof(from));
+    const int fd = static_cast<int>(socket.get());
+    const std::int64_t n = static_cast<std::int64_t>(
+        ::recvfrom(fd, buffer.data(), static_cast<int>(buffer.size()), 0,
+                   reinterpret_cast<sockaddr*>(&from), &from_len));
+#endif
+    if (n <= 0) {
+        const int code = last_error();
+#ifdef _WIN32
+        const bool timed_out = code == WSAETIMEDOUT || code == WSAEWOULDBLOCK;
+#else
+        const bool timed_out = code == EAGAIN || code == EWOULDBLOCK;
+#endif
+        if (error != nullptr) {
+            *error = timed_out ? "" : error_text("recvfrom() failed", code);
+        }
+        return {};
+    }
+    const std::size_t size = static_cast<std::size_t>(n);
+    if (size > kMaxAnnouncementBytes) {
+        if (error != nullptr) *error = "multicast: oversized datagram discarded";
+        return {};
+    }
+    Destination remote = from_addr(from);
+    if (evaluate_egress(remote) != EgressVerdict::Allow) {
+        if (error != nullptr) *error = "multicast: peer denied (not a local address)";
+        return {};
+    }
+    if (peer != nullptr) *peer = remote;
+    return std::string{buffer.data(), size};
 }
 
 } // namespace aster::sync::lan

@@ -97,6 +97,27 @@ denied before any socket is created, and that only IPv4 literals are accepted.
 - **No new dependency**: OS socket APIs only; `dependencies.md` is unchanged. No OpenSSL/Qt Network
   was introduced, so the vendored-only rule holds.
 
+## Bounded UDP multicast discovery (S4)
+
+LocalSend-style `224.0.0.167:53317` announcements are now available as two **explicit, bounded**
+commands — no persistent listener and no automatic discovery (ADR-013 "Zero Ambient Listening"):
+
+```bash
+aster-sync lan-listen 127.0.0.1 4000 &                 # 有界发现窗口，最长 30 s
+aster-sync lan-announce 127.0.0.1 "Aster Desk" fp-1 3 # 最多 10 个数据报，TTL=1
+```
+
+The datagram is `ASTER/1\n` + the existing `DeviceInfo` DTO (pure data layer
+`aster::sync::multicast`, CORE class, no socket), so U1 wire determinism and `protocol-vector`
+stay unchanged. Decoding rejects wrong magic, oversized datagrams, wrong protocol version, empty
+fingerprints and zero ports. Socket work stays in `aster-sync` (SYNC class): the sender is bound
+to a whitelisted local interface via `IP_MULTICAST_IF`, TTL is 1, and the listener joins the group
+with `IP_ADD_MEMBERSHIP` **on that interface only**, with `SO_RCVTIMEO` bounding the whole window.
+Peers are re-checked against `evaluate_egress` before an announcement is accepted.
+
+CI checks the data layer in `lan-check`, unit tests, and a best-effort loopback e2e; runners that
+disable multicast loopback skip the e2e (the six-pair hardware matrix remains open).
+
 ## Still open
 
 1. S1 ECDSA P-256 self-signed certificates + OS keystores, then real mTLS and TOFU pinning on this

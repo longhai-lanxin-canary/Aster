@@ -139,6 +139,23 @@ jobs:
           grep -q "1 registered" /tmp/aster-s4-serve.log
           python3 -c "import pathlib; log=pathlib.Path('/tmp/aster-s4-serve.log').read_text(); assert '13 requests' in log and '0 rejected' in log and '1 registered' in log, log; print('S4 discovery: interface whitelist + info probe + subnet scan + register ok')"
 
+      - name: 有界 UDP 组播发现自检 (S4 / 224.0.0.167:53317)
+        if: runner.os == 'Linux'
+        run: |
+          S=./build/tools/astersync/aster-sync
+          # 用户显式发起的有界发现窗口；runner 若禁用组播回环则跳过（真机矩阵仍待验收）
+          $S lan-listen 127.0.0.1 4000 > /tmp/aster-mcast-listen.log 2>&1 &
+          LISTENER=$!
+          sleep 0.3
+          $S lan-announce 127.0.0.1 "Aster CI Announcer" fp-ci-mcast 3
+          wait $LISTENER || true
+          if grep -q "1 unique device(s)" /tmp/aster-mcast-listen.log; then
+            grep -q "Aster CI Announcer" /tmp/aster-mcast-listen.log
+            echo "multicast discovery: bounded ASTER/1 announcement received over loopback"
+          else
+            echo "multicast loopback unavailable on this runner; skipped (six-pair hardware matrix still open)"
+          fi
+
       - name: 接收端同步库自检 (版本向量 / 冲突副本 / 墓碑 / 原子入库)
         if: runner.os == 'Linux'
         run: |

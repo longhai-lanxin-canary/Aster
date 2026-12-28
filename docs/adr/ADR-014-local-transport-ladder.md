@@ -58,7 +58,11 @@ Platform API facts reinforce this choice: macOS exposes **no third-party Wi-Fi D
   loopback / private-LAN / link-local, and refuses binding on VPN / container-bridge / public
   interfaces; `lan-discover` and metadata-only `POST /register` cover the manual-IP and subnet-scan
   discovery fallbacks; `lan-guide` provides the identical hotspot text for the three desktops.
-- ⬜ Open: real ECDSA certificates + OS keystores, mutual TLS pinning, UDP multicast
-  `224.0.0.167:53317` announcements, Bluetooth Classic RFCOMM OOB, the six-pair hardware matrix.
+- `lan-announce` / `lan-listen` add the **bounded UDP multicast discovery window** on
+  `224.0.0.167:53317` (TTL=1, whitelisted interface only, `ASTER/1` magic + existing `DeviceInfo`
+  DTO, size/version validation, no persistent background listener). CI verifies loopback receipt
+  where the runner allows multicast; the six-pair hardware matrix remains open.
+- ⬜ Open: real ECDSA certificates + OS keystores, mutual TLS pinning,
+  Bluetooth Classic RFCOMM OOB, the six-pair hardware matrix.
   There is still no plaintext fallback path from mTLS: the current TCP bearer is a
   transport skeleton and carries no certificate authentication yet.

@@ -8,6 +8,7 @@ add_library(aster_sync_core STATIC
     src/ilink_transport.cpp
     src/json.cpp
     src/library_sync.cpp
+    src/multicast.cpp
     src/prefs_db.cpp
     src/prefs_store.cpp
     src/protocol.cpp

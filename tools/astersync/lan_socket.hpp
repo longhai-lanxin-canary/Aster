@@ -62,4 +62,14 @@ bool send_all(const Socket& socket, std::string_view bytes, std::string* error);
 /// Read one complete HTTP/1.1 message (headers + Content-Length body), with bounded size.
 std::string receive_http(const Socket& socket, std::string* error);
 
+/// UDP multicast discovery (ADR-014 baseline). All four functions are opt-in and bounded:
+/// the sender is tied to a whitelisted local interface, the listener joins the group on that
+/// interface only for the duration of an explicit discovery window. No ambient listening.
+Socket multicast_sender(const Destination& local, std::string* error);
+bool multicast_send(const Socket& socket, const Destination& group,
+                    std::string_view payload, std::string* error);
+Socket multicast_listener(const Destination& local, const Destination& group,
+                          int timeout_ms, std::string* error);
+std::string multicast_receive(const Socket& socket, Destination* peer, std::string* error);
+
 } // namespace aster::sync::lan

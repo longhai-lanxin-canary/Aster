@@ -9,6 +9,7 @@
 #include <aster/sync/identity.hpp>
 #include <aster/sync/ilink_transport.hpp>
 #include <aster/sync/library_sync.hpp>
+#include <aster/sync/multicast.hpp>
 #include <aster/sync/json.hpp>
 #include <aster/sync/prefs_db.hpp>
 #include <aster/sync/prefs_store.hpp>
@@ -75,6 +76,10 @@ void print_help() {
         "  aster-sync lan-register <ip[:port]> <alias> [fingerprint]\n"
         "                                     向接收端 POST /register 通告自身发现元数据\n"
         "  aster-sync lan-guide           三端统一的无路由热点引导（同一段文案）\n"
+        "  aster-sync lan-announce <local-ip> <alias> [fingerprint] [count]\n"
+        "                                     有界发送 UDP 组播公告到 224.0.0.167:53317（TTL=1）\n"
+        "  aster-sync lan-listen <local-ip> [timeout-ms]\n"
+        "                                     用户显式发起的有界组播发现窗口（无后台监听）\n"
         "  aster-sync lan-serve <bind-ip> <port> <out-dir> [max-requests]\n"
         "                                     用户显式启动的有界接收端（默认仅本地地址）\n"
         "  aster-sync lan-send <ip:port> <bundle.asterpack> [out-dir] [break-after]\n"
@@ -651,10 +656,25 @@ int lan_check() {
         std::fprintf(stderr, "lan-check: HTTP response parsing failed\n");
         return 1;
     }
+    // UDP 组播公告：复用 DeviceInfo DTO，magic 前缀、尺寸与版本校验
+    DeviceInfo device;
+    device.alias = "Aster Announcer";
+    device.fingerprint = "aabbccdd";
+    const std::string datagram = encode_announcement(device);
+    const auto parsed_device = decode_announcement(datagram);
+    if (!parsed_device || parsed_device->alias != device.alias ||
+        parsed_device->fingerprint != device.fingerprint ||
+        decode_announcement("NOTASTER/1\n" + device.encode()) ||
+        decode_announcement(datagram + std::string(kMaxAnnouncementBytes, 'x')) ||
+        evaluate_egress(make_ipv4(kMulticastGroup, kMulticastPort)) != EgressVerdict::Allow) {
+        std::fprintf(stderr, "lan-check: multicast announcement layer failed\n");
+        return 1;
+    }
     std::printf("lan-check: PASS\n");
     std::printf("  egress gate      : global destination denied before connect()\n");
     std::printf("  addressing       : IPv4 literals only (no DNS / hostnames)\n");
     std::printf("  bounded listener : opt-in, explicit bind address, peer policy check\n");
+    std::printf("  multicast        : ASTER/1 announcement DTO, bounded datagram, group ALLOW\n");
     return 0;
 }
 
@@ -920,7 +940,118 @@ int lan_guide() {
         " <bundle.asterpack> <out-dir>\n"
         "\n"
         "Keep the hotspot up until the transfer completes; discovery, prepare, chunk and cancel\n"
-        "all use the same LAN protocol on every platform.\n");
+        "all use the same LAN protocol on every platform.\n"
+        "Optional (same LAN, no router): lan-announce / lan-listen use the bounded UDP\n"
+        "multicast discovery window instead of the subnet scan above.\n");
+    return 0;
+}
+
+int lan_announce(int argc, char** argv) {
+    using namespace aster::sync;
+    if (argc < 4) {
+        print_help();
+        return 2;
+    }
+    const std::size_t count = argc >= 6
+        ? static_cast<std::size_t>(std::strtoull(argv[5], nullptr, 10)) : 3u;
+    if (count == 0 || count > 10u) {
+        std::fprintf(stderr, "lan-announce: count must be 1..10\n");
+        return 2;
+    }
+    const Destination local = make_ipv4(argv[2], kMulticastPort);
+    if (local.family != AddressFamily::IPv4) {
+        std::fprintf(stderr, "lan-announce: invalid local IPv4 address\n");
+        return 2;
+    }
+    DeviceInfo self;
+    self.alias = argv[3];
+    self.fingerprint = argc >= 5 ? argv[4] : "fp-announce";
+    const std::string datagram = encode_announcement(self);
+    const Destination group = make_ipv4(kMulticastGroup, kMulticastPort);
+    if (!lan::init_stack()) {
+        std::fprintf(stderr, "socket stack unavailable\n");
+        return 1;
+    }
+    std::string error;
+    const auto socket = lan::multicast_sender(local, &error);
+    if (!socket.valid()) {
+        std::fprintf(stderr, "lan-announce: %s\n", error.c_str());
+        lan::shutdown_stack();
+        return 1;
+    }
+    std::size_t sent = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!lan::multicast_send(socket, group, datagram, &error)) {
+            std::fprintf(stderr, "lan-announce: %s\n", error.c_str());
+            lan::shutdown_stack();
+            return 1;
+        }
+        ++sent;
+    }
+    lan::shutdown_stack();
+    std::printf("lan-announce: PASS (%zu datagram(s) to %.*s:%u, TTL=1)\n", sent,
+                static_cast<int>(kMulticastGroup.size()), kMulticastGroup.data(),
+                static_cast<unsigned>(kMulticastPort));
+    std::printf("  interface       : %s (whitelisted local address)\n", argv[2]);
+    std::printf("  device          : alias=%s fingerprint=%s\n", self.alias.c_str(),
+                self.fingerprint.c_str());
+    return 0;
+}
+
+int lan_listen(int argc, char** argv) {
+    using namespace aster::sync;
+    if (argc < 3) {
+        print_help();
+        return 2;
+    }
+    const int timeout_ms = argc >= 4 ? static_cast<int>(std::strtol(argv[3], nullptr, 10)) : 3000;
+    if (timeout_ms <= 0 || timeout_ms > 30000) {
+        std::fprintf(stderr, "lan-listen: timeout must be 1..30000 ms\n");
+        return 2;
+    }
+    const Destination local = make_ipv4(argv[2], kMulticastPort);
+    const Destination group = make_ipv4(kMulticastGroup, kMulticastPort);
+    if (local.family != AddressFamily::IPv4 || evaluate_egress(group) != EgressVerdict::Allow) {
+        std::fprintf(stderr, "lan-listen: invalid local address / multicast group\n");
+        return 2;
+    }
+    if (!lan::init_stack()) {
+        std::fprintf(stderr, "socket stack unavailable\n");
+        return 1;
+    }
+    std::string error;
+    const auto socket = lan::multicast_listener(local, group, timeout_ms, &error);
+    if (!socket.valid()) {
+        std::fprintf(stderr, "lan-listen: %s\n", error.c_str());
+        lan::shutdown_stack();
+        return 1;
+    }
+    std::printf("lan-listen: bounded discovery window %d ms on %.*s:%u\n", timeout_ms,
+                static_cast<int>(kMulticastGroup.size()), kMulticastGroup.data(),
+                static_cast<unsigned>(kMulticastPort));
+    std::vector<std::string> seen;
+    std::size_t datagrams = 0;
+    const std::size_t max_packets = 64u;
+    while (datagrams < max_packets) {
+        Destination peer{};
+        const std::string payload = lan::multicast_receive(socket, &peer, &error);
+        if (payload.empty()) break;
+        ++datagrams;
+        const auto device = decode_announcement(payload);
+        if (!device) {
+            std::fprintf(stderr, "lan-listen: malformed announcement discarded\n");
+            continue;
+        }
+        const std::string key = device->fingerprint + ":" + std::to_string(device->port);
+        if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+        seen.push_back(key);
+        std::printf("  device          : alias=%s fingerprint=%s port=%u from %s\n",
+                    device->alias.c_str(), device->fingerprint.c_str(),
+                    static_cast<unsigned>(device->port), ipv4_text(peer).c_str());
+    }
+    lan::shutdown_stack();
+    std::printf("lan-listen: PASS (%zu datagram(s), %zu unique device(s))\n",
+                datagrams, seen.size());
     return 0;
 }
 
@@ -1181,6 +1312,8 @@ int main(int argc, char** argv) {
                          : (print_help(), 2);
     }
     if (cmd == "lan-guide") return lan_guide();
+    if (cmd == "lan-announce") return lan_announce(argc, argv);
+    if (cmd == "lan-listen") return lan_listen(argc, argv);
     if (cmd == "lan-serve") return lan_serve(argc, argv);
     if (cmd == "lan-send") {
         return argc >= 4 ? lan_send(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr,
