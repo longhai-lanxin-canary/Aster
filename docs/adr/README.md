@@ -26,7 +26,7 @@ Accepted decisions are not overturned casually; changing one requires a new ADR 
 
 ## Design Documents
 
-- [Offline P2P Sync Architecture](../architecture/offline-p2p-sync-design.md) — full design for **cross-platform unified** cross-device document and preference sync, inspired by [LocalSend Protocol v2.2](https://github.com/localsend/protocol); defines the uniformity contract U1–U4, a LocalSend-style LAN REST/mTLS baseline with Bluetooth OOB bootstrap, CAS chunk-level delta, and the six-pair acceptance matrix. The four ADRs above are the decision records for that design. **All four are proposals awaiting approval; no sync code has been landed.**
+- [Offline P2P Sync Architecture](../architecture/offline-p2p-sync-design.md) — full design for **cross-platform unified** cross-device document and preference sync, inspired by [LocalSend Protocol v2.2](https://github.com/localsend/protocol); defines the uniformity contract U1–U4, a LocalSend-style LAN REST/mTLS baseline with Bluetooth OOB bootstrap, CAS chunk-level delta, and the six-pair acceptance matrix. The four ADRs above are the decision records for that design. **All four are still proposals awaiting approval**, but the implementation has progressed: the S1 trust/session data layer, S2 preferences database, CAS payload layer, receiving sync library, S3 LAN bearer (manifest transfer + resume + fidelity closed loop) and S4 interface whitelist / discovery / bounded UDP multicast have all landed in `aster-sync` (SYNC class), while CORE targets keep zero network symbols. Certificates / mTLS and Bluetooth OOB are the remaining gates — see [Q9](#open-decisions-need-an-adr) and the [LAN bearer notes](../architecture/lan-transport-skeleton.md).
 
 ## Open Decisions (Need an ADR)
 
@@ -40,6 +40,7 @@ Accepted decisions are not overturned casually; changing one requires a new ADR 
 | Q6 | Legacy format converter | Bundle LibreOffice / detect system install / drop | **Optional detection + guided install**, no bundling |
 | Q7 | Graphics context | QPainter / Skia / custom | **QPainter** (deep Qt UI integration, shared by PDF and screen) |
 | Q8 | Field evaluation timing | On open / on demand / before print | **On demand + forced refresh before print** (matches Word behaviour) |
+| Q9 | S1 certificate / keystore dependency for mTLS (blocks ADR-014/016 approval) | Vendored OpenSSL 3.x (Apache-2.0) / platform TLS + OS keystore per OS / in-tree minimal ECDSA P-256 + TLS 1.3 profile | **No decision yet — owner sign-off required**: affects the "all dependencies vendored" exit criterion ([dependencies.md](../dependencies.md)), ADR-010 licensing, the U1 "one mTLS profile" contract and CI's test-only in-memory keystore |
 
 Full rationale in the [main plan](../architecture/aster-architecture-plan.md) *(Chinese archive)* and
 [tech-stack workload comparison](../decisions/tech-stack-workload-comparison.md) *(Chinese archive)*.
