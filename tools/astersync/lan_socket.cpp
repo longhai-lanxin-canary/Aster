@@ -28,7 +28,6 @@ namespace aster::sync::lan {
 namespace {
 
 constexpr int kIoTimeoutSeconds = 5;
-constexpr std::size_t kMaxMessageBytes = kMaxJsonBody * 2u;
 constexpr std::size_t kRecvSlice = 8192u;
 
 int last_error() noexcept {
@@ -97,12 +96,14 @@ Destination from_addr(const sockaddr_in& addr) noexcept {
     return dest;
 }
 
-std::size_t content_length(const std::string& head) noexcept {
+} // namespace
+
+std::size_t parse_content_length(std::string_view head) noexcept {
     constexpr std::string_view key = "content-length:";
     std::size_t line = 0;
     while (line < head.size()) {
         const std::size_t end = head.find("\r\n", line);
-        const std::size_t stop = end == std::string::npos ? head.size() : end;
+        const std::size_t stop = end == std::string_view::npos ? head.size() : end;
         std::string lower;
         lower.reserve(stop - line);
         for (std::size_t i = line; i < stop; ++i) {
@@ -117,17 +118,15 @@ std::size_t content_length(const std::string& head) noexcept {
             for (; pos < lower.size() && lower[pos] >= '0' && lower[pos] <= '9'; ++pos) {
                 digits = true;
                 value = value * 10u + static_cast<std::size_t>(lower[pos] - '0');
-                if (value > kMaxMessageBytes) return kMaxMessageBytes + 1u;
+                if (value > kMaxHttpMessageBytes) return kMaxHttpMessageBytes + 1u;
             }
-            return digits ? value : kMaxMessageBytes + 1u;
+            return digits ? value : kMaxHttpMessageBytes + 1u;
         }
-        if (end == std::string::npos) break;
+        if (end == std::string_view::npos) break;
         line = end + 2;
     }
-    return 0;   // no Content-Length: header-only message (e.g. GET /info)
+    return 0;
 }
-
-} // namespace
 
 Socket::~Socket() { close(); }
 
@@ -434,7 +433,7 @@ std::string receive_http(const Socket& socket, std::string* error) {
     std::size_t expected = 0;
     std::size_t header_end = std::string::npos;
     std::array<char, kRecvSlice> buffer{};
-    while (raw.size() < kMaxMessageBytes) {
+    while (raw.size() < kMaxHttpMessageBytes) {
 #ifdef _WIN32
         const SOCKET fd = static_cast<SOCKET>(socket.get());
 #else
@@ -451,8 +450,8 @@ std::string receive_http(const Socket& socket, std::string* error) {
             const std::size_t pos = raw.find("\r\n\r\n");
             if (pos != std::string::npos) {
                 header_end = pos + 4u;
-                expected = header_end + content_length(raw.substr(0, header_end));
-                if (expected > kMaxMessageBytes) {
+                expected = header_end + parse_content_length(raw.substr(0, header_end));
+                if (expected > kMaxHttpMessageBytes) {
                     if (error != nullptr) *error = "message exceeds bounded size";
                     return {};
                 }
@@ -664,6 +663,25 @@ std::string multicast_receive(const Socket& socket, Destination* peer, std::stri
     }
     if (peer != nullptr) *peer = remote;
     return std::string{buffer.data(), size};
+}
+
+bool receive_some(const Socket& socket, std::string* bytes, std::string* error) {
+    if (bytes == nullptr) return false;
+    bytes->clear();
+    std::array<char, kRecvSlice> buffer{};
+#ifdef _WIN32
+    const SOCKET fd = static_cast<SOCKET>(socket.get());
+#else
+    const int fd = static_cast<int>(socket.get());
+#endif
+    const std::int64_t n = static_cast<std::int64_t>(
+        ::recv(fd, buffer.data(), static_cast<int>(buffer.size()), 0));
+    if (n <= 0) {
+        if (error != nullptr) *error = n == 0 ? "peer closed" : error_text("recv() failed", last_error());
+        return false;
+    }
+    bytes->append(buffer.data(), static_cast<std::size_t>(n));
+    return true;
 }
 
 } // namespace aster::sync::lan

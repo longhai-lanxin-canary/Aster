@@ -118,10 +118,22 @@ Peers are re-checked against `evaluate_egress` before an announcement is accepte
 CI checks the data layer in `lan-check`, unit tests, and a best-effort loopback e2e; runners that
 disable multicast loopback skip the e2e (the six-pair hardware matrix remains open).
 
+## Native mTLS bearer (ADR-017)
+
+`lan-serve-tls` / `lan-send-tls` run the same REST routes and `SyncSession` over TLS 1.3 mutual
+authentication. The Linux build links system OpenSSL 3.x inside `aster-sync` only and keeps the
+ECDSA P-256 identity in a `0600` file keystore; the peer is trusted by SPKI SHA-256 pinning, either
+as TOFU first contact (`tofu`) or against a pre-shared pin, and `pin-mismatch` / `revoked` /
+malformed pins terminate the handshake before any HTTP byte is exchanged. Plaintext clients cannot
+talk to a TLS listener (verified in CI), and CORE targets are audited to contain zero TLS symbols.
+`tls-contract` prints the deterministic contract vector (JSON + SHA-256, digest pinned in CI);
+`tls-identity` prints the certificate fingerprint and SPKI pin to compare out of band. Windows
+(Schannel/CNG) and macOS (Security.framework/Keychain) backends are still pending and fail closed.
+
 ## Still open
 
-1. S1 ECDSA P-256 self-signed certificates + OS keystores, then real mTLS and TOFU pinning on this
-   bearer (currently the TCP bearer performs no certificate authentication).
+1. S1 Windows Schannel/CNG and macOS Security.framework/Keychain backends, `libsecret` wiring, and
+   the six-pair hardware matrix for the native mTLS bearer (Linux is landed and CI-verified).
 2. UDP multicast announcements on `224.0.0.167:53317` and Bluetooth Classic RFCOMM OOB on real
    hardware.
 3. ✅ **Done later in S3**: manifest transfer, idempotent chunk resume and the
@@ -129,4 +141,5 @@ disable multicast loopback skip the e2e (the six-pair hardware matrix remains op
 4. ✅ **Done in S4**: interface whitelist (VPN / container-bridge / public excluded, enforced on
    bind), real interface enumeration, `/info` probe + `/24`-bounded subnet scan, metadata-only
    `POST /register`, and one identical `lan-guide` hotspot text.
-5. Remaining S4: pairing-state persistence across the hotspot wait and the six-platform-pair matrix.
+5. ✅ **Done**: pairing-state persistence across the hotspot wait (`trust.db`). Remaining S4: the
+   six-platform-pair matrix.

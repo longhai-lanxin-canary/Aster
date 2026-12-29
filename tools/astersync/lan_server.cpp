@@ -1,6 +1,7 @@
 #include "lan_server.hpp"
 
 #include "lan_socket.hpp"
+#include "platform_tls.hpp"
 
 #include <aster/base/sha256.hpp>
 #include <aster/sync/json.hpp>
@@ -249,6 +250,79 @@ int LanSyncServer::serve(std::string_view bind_ip, std::uint16_t port,
                 stats_.requests, stats_.chunks, stats_.bytes, stats_.rejected, stats_.registered);
     if (!stats_.completed) {
         std::fprintf(stderr, "lan-serve: session did not complete\n");
+        return 1;
+    }
+    return rc;
+}
+
+int LanSyncServer::serve_tls(std::string_view bind_ip, std::uint16_t port,
+                             std::size_t max_requests, platform::ITlsBackend* tls,
+                             const TlsPeerPolicy& policy) {
+    if (tls == nullptr) {
+        std::fprintf(stderr, "lan-serve-tls: TLS backend unavailable\n");
+        return 1;
+    }
+    if (!init_stack()) {
+        std::fprintf(stderr, "lan-serve-tls: socket stack unavailable\n");
+        return 1;
+    }
+    const Destination bind = make_ipv4(bind_ip, port);
+    std::string error;
+    Socket listener = listen_local(bind, &error);
+    if (!listener.valid()) {
+        std::fprintf(stderr, "lan-serve-tls: %s\n", error.c_str());
+        shutdown_stack();
+        return 1;
+    }
+    std::printf("lan-serve-tls: listening on %.*s:%u (TLS 1.3 mTLS, max %zu requests)\n",
+                static_cast<int>(bind_ip.size()), bind_ip.data(), static_cast<unsigned>(port),
+                max_requests);
+    int rc = 0;
+    while (!stop_ && max_requests > 0) {
+        --max_requests;
+        Destination peer{};
+        Socket connection = accept_local(listener, &peer, &error);
+        if (!connection.valid()) {
+            if (!error.empty()) {
+                std::fprintf(stderr, "lan-serve-tls: %s\n", error.c_str());
+                ++stats_.rejected;
+            }
+            continue;
+        }
+        error.clear();
+        platform::TlsIdentity identity;
+        auto channel = tls->server_handshake(connection, policy, &identity, &error);
+        if (!channel) {
+            ++stats_.rejected;
+            std::fprintf(stderr, "lan-serve-tls: handshake rejected (%s)\n", error.c_str());
+            continue;
+        }
+        ++stats_.tls_peers;
+        const auto verdict = channel->verdict();
+        std::printf("lan-serve-tls: peer %s pin=%s (%s)\n", identity.device_id.c_str(),
+                    identity.public_key_hash.c_str(),
+                    std::string{tls_verdict_name(verdict)}.c_str());
+        const std::string raw = channel->read_all(&error);
+        if (raw.empty()) {
+            std::fprintf(stderr, "lan-serve-tls: %s\n", error.c_str());
+            ++stats_.rejected;
+            continue;
+        }
+        const auto request = parse_http_request(raw);
+        const HttpResponse response = request ? handle(*request)
+                                              : make_error(400, "Bad Request", "malformed HTTP");
+        if (!request) ++stats_.rejected;
+        if (!channel->write_all(response.serialize(), &error)) {
+            std::fprintf(stderr, "lan-serve-tls: %s\n", error.c_str());
+            rc = 1;
+        }
+    }
+    shutdown_stack();
+    std::printf("lan-serve-tls: PASS (%zu requests, %zu chunks, %zu bytes, %zu rejected, "
+                "%zu tls peers)\n",
+                stats_.requests, stats_.chunks, stats_.bytes, stats_.rejected, stats_.tls_peers);
+    if (!stats_.completed) {
+        std::fprintf(stderr, "lan-serve-tls: session did not complete\n");
         return 1;
     }
     return rc;

@@ -34,8 +34,12 @@ Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shel
 > a **persistent device identity + trust ledger** (`trust.db`: hashed PIN invitations, TOFU pinning,
 > revocation, pairing state surviving a restart), and a LocalSend-style `lan-guide` hotspot flow;
 > the document core still has **zero network symbols**.
-> Certificates / mTLS and Bluetooth OOB are still pending; Q9 was decided in favour of
-> platform-native TLS + OS keystores ([ADR-017](docs/adr/ADR-017-platform-native-tls-and-keystore.md)); see
+> **ADR-017 mTLS is live on Linux**: platform backend `system-openssl` + `0600` file keystore,
+> ECDSA P-256 self-signed per-device identities, TLS 1.3 mutual auth with SPKI SHA-256 pinning
+> (TOFU first contact, strict pinned mode, `pin-mismatch` rejection, **no plaintext fallback**),
+> a `tls-contract` conformance vector pinned by digest in CI, and `lan-serve-tls` / `lan-send-tls`
+> moving the same CAS bundle over mTLS; Windows Schannel and macOS Security.framework backends plus
+> Bluetooth OOB are next ([ADR-017](docs/adr/ADR-017-platform-native-tls-and-keystore.md)); see
 > [Offline P2P Sync Architecture](docs/architecture/offline-p2p-sync-design.md) and
 > [LAN Transport Bearer notes](docs/architecture/lan-transport-skeleton.md).
 > The roadmap is **exit-criteria driven**, with no calendar deadlines; see [docs/roadmap.md](docs/roadmap.md).
@@ -114,6 +118,10 @@ ctest --test-dir build --output-on-failure
 ./build/tools/astersync/aster-sync lan-announce 127.0.0.1 "My Laptop" fp-device 3
 ./build/tools/astersync/aster-sync trust-init trust.db "My Laptop" device-A
 ./build/tools/astersync/aster-sync trust-show trust.db
+./build/tools/astersync/aster-sync tls-contract
+./build/tools/astersync/aster-sync tls-identity tls-keys/ device-A "My Laptop"
+./build/tools/astersync/aster-sync lan-serve-tls tls-keys/ device-A "My Laptop" 127.0.0.1 54433 received/ 64 tofu &
+./build/tools/astersync/aster-sync lan-send-tls tls-keys/ device-B "My Desktop" 127.0.0.1:54433 sample.asterpack received/ 0 tofu
 ./build/tools/astersync/aster-sync lan-serve 127.0.0.1 53317 received/ 64 &
 ./build/tools/astersync/aster-sync lan-send 127.0.0.1:53317 sample.asterpack received/
 ./build/tools/astersync/aster-sync lan-repack received/ received.asterpack
@@ -154,6 +162,9 @@ ctest --test-dir build --output-on-failure
 | `lan-announce` / `lan-listen` | Send a bounded `ASTER/1` UDP multicast announcement / listen for a bounded discovery window on a whitelisted interface |
 | `trust-init` / `trust-show` | Create the persistent local identity in `trust.db` / print identity, trusted peers and pending invitations |
 | `trust-invite` / `trust-pin` / `trust-confirm` / `trust-activate` / `trust-revoke` | Full pairing handshake with persisted hashed-PIN invitations, mutual confirmation, TOFU pinning and revocation |
+| `tls-contract` | Print the ADR-017 mTLS contract vector (deterministic JSON + SHA-256, pinned by digest in CI to enforce U1 across platforms) |
+| `tls-identity` | Load or create the persistent ECDSA P-256 identity in the platform keystore (Linux build: `0600` files under the keystore directory) and print its certificate fingerprint and SPKI SHA-256 pin |
+| `lan-serve-tls` / `lan-send-tls` | Run the bounded receiver / full `info → prepare-sync → chunk → cancel` sync over TLS 1.3 mutual authentication with SPKI pinning (`tofu` for first contact, hex pin for strict mode) and no plaintext fallback |
 | `lan-announce` / `lan-listen` | Explicitly bounded UDP multicast discovery on `224.0.0.167:53317` (TTL=1, ≤10 datagrams / ≤30 s window): send `ASTER/1` + `DeviceInfo` announcements from a whitelisted interface, or join the group on that interface only and list unique devices |
 | `bundle-create` / `bundle-apply` | Pack a `.docx` into a transport-independent CAS `.asterpack` (manifest + `chunks/<sha256>`) / rebuild a `.docx`, verifying every part hash |
 | `bundle-inspect` / `bundle-diff` | Print manifest, part/chunk stats and version vector / report the chunks and bytes a receiver must fetch to move between two bundles |
@@ -232,7 +243,7 @@ CMake Presets are also available: `cmake --preset dev` / `cmake --build --preset
 | `src/platform_impl` | L1 | `aster_platform` | Offline constraint guard and the single platform-specific implementation point |
 | `src/sync` | Sync (side process) | `aster_sync_core` | LocalSend-style unified protocol DTO, deterministic JSON, CAS chunk index, version vectors, HLC preference store, scoped egress policy — pure data layer, zero sockets in S0 |
 | `tools/asterc` | Tooling | `asterc` | Headless CLI for format conversion / batch processing / CI integration |
-| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check` / `lan-check` / `lan-interfaces` / `lan-discover` / `lan-register` / `lan-guide` / `lan-announce` / `lan-listen` / `trust-init` / `trust-show` / `trust-invite` / `trust-pin` / `trust-confirm` / `trust-activate` / `trust-revoke` / `lan-serve` / `lan-send` / `lan-repack` / `bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff` / `library-apply` / `library-state` / `library-delete` / `prefs-set` / `prefs-remove` / `prefs-show` / `prefs-export` / `prefs-import` / `prefs-rollback`. S1 data layer, CAS payload layer, receiving sync library and prefs database are complete; S3 adds the only socket code in the repository (local-link allowlist audited as SYNC), while all CORE targets keep zero network symbols |
+| `tools/astersync` | Sync helper | `aster-sync` | Separate opt-in sync process; `self-check` / `egress-check` / `protocol-vector` / `trust-check` / `session-check` / `http-check` / `lan-check` / `lan-interfaces` / `lan-discover` / `lan-register` / `lan-guide` / `lan-announce` / `lan-listen` / `trust-init` / `trust-show` / `trust-invite` / `trust-pin` / `trust-confirm` / `trust-activate` / `trust-revoke` / `tls-contract` / `tls-identity` / `lan-serve-tls` / `lan-send-tls` / `lan-serve` / `lan-send` / `lan-repack` / `bundle-create` / `bundle-inspect` / `bundle-apply` / `bundle-diff` / `library-apply` / `library-state` / `library-delete` / `prefs-set` / `prefs-remove` / `prefs-show` / `prefs-export` / `prefs-import` / `prefs-rollback`. S1 data layer, CAS payload layer, receiving sync library and prefs database are complete; S3 adds the only socket code in the repository (local-link allowlist audited as SYNC), while all CORE targets keep zero network symbols; ADR-017 adds the Linux native TLS 1.3 + keystore backend (system OpenSSL, `0600` file fallback) inside that same SYNC process, with CORE targets audited to contain zero TLS symbols as well |
 
 ## Key Design Decisions
 

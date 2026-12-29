@@ -34,6 +34,7 @@ unshare -n "${SYNC_BIN}" session-check
 unshare -n "${SYNC_BIN}" http-check
 unshare -n "${SYNC_BIN}" lan-check
 unshare -n "${SYNC_BIN}" lan-interfaces
+unshare -n "${SYNC_BIN}" tls-contract > /dev/null
 unshare -n "${BINARIES[2]}"
 python3 tools/offline-check/check_symbols.py \
   --class-file "${BIN_DIR}/offline-targets.json" --allow-local "${BINARIES[@]}"

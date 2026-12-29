@@ -5,12 +5,17 @@
 // evaluated before connect() and every accepted peer is checked as well.
 
 #include <aster/sync/egress_policy.hpp>
+#include <aster/sync/protocol.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 
 namespace aster::sync::lan {
+
+/// Upper bound for one HTTP/1.1 message, shared by the plaintext and TLS readers.
+inline constexpr std::size_t kMaxHttpMessageBytes = kMaxJsonBody * 2u;
 
 #ifdef _WIN32
 using NativeSocket = std::uintptr_t;   // SOCKET (UINT_PTR)
@@ -61,6 +66,12 @@ bool send_all(const Socket& socket, std::string_view bytes, std::string* error);
 
 /// Read one complete HTTP/1.1 message (headers + Content-Length body), with bounded size.
 std::string receive_http(const Socket& socket, std::string* error);
+
+/// Receive one raw chunk (used by the native TLS handshake pump).
+bool receive_some(const Socket& socket, std::string* bytes, std::string* error);
+
+/// Parse Content-Length from an HTTP header block; returns kMaxMessageBytes + 1 on overflow.
+std::size_t parse_content_length(std::string_view head) noexcept;
 
 /// UDP multicast discovery (ADR-014 baseline). All four functions are opt-in and bounded:
 /// the sender is tied to a whitelisted local interface, the listener joins the group on that

@@ -1,9 +1,23 @@
+# ADR-017: platform-native TLS backend. Linux uses the system OpenSSL; Windows and
+# macOS will use Schannel / Security.framework and fail closed until they land.
+# The TLS library is linked only into aster-sync (SYNC class), never into CORE.
+set(ASTER_SYNC_TLS_SOURCES platform_tls_stub.cpp)
+set(ASTER_SYNC_TLS_FOUND FALSE)
+if(NOT WIN32 AND NOT APPLE)
+    find_package(OpenSSL 3.0 QUIET)
+    if(OpenSSL_FOUND)
+        set(ASTER_SYNC_TLS_SOURCES platform_tls_openssl.cpp)
+        set(ASTER_SYNC_TLS_FOUND TRUE)
+    endif()
+endif()
+
 add_executable(aster_sync
     main.cpp
     lan_interface.cpp
     lan_socket.cpp
     lan_link.cpp
-    lan_server.cpp)
+    lan_server.cpp
+    ${ASTER_SYNC_TLS_SOURCES})
 
 target_link_libraries(aster_sync
     PRIVATE
@@ -11,6 +25,10 @@ target_link_libraries(aster_sync
         aster_base
         aster_platform
         aster_compile_options)
+
+if(ASTER_SYNC_TLS_FOUND)
+    target_link_libraries(aster_sync PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+endif()
 
 if(WIN32)
     target_link_libraries(aster_sync PRIVATE ws2_32 iphlpapi)

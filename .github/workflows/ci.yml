@@ -190,6 +190,81 @@ jobs:
           print('trust pairing: persistent identity + mutual TOFU pin + hashed PIN ok')
           "
 
+      - name: 平台原生 mTLS 自检 (ADR-017 / 契约向量 / 首次接触 / 公钥固定 / 拒绝明文)
+        if: runner.os == 'Linux'
+        run: |
+          S=./build/tools/astersync/aster-sync
+          $S tls-contract > /tmp/aster-tls-contract.txt
+          python3 -c "
+          import hashlib,pathlib
+          lines=pathlib.Path('/tmp/aster-tls-contract.txt').read_text().strip().splitlines()
+          assert len(lines)==2 and hashlib.sha256(lines[0].encode()).hexdigest()==lines[1]
+          assert lines[1]=='87c666d1a4aba382b3c748a47a9da203c45af6774a3b59496df69689916afe1e', lines[1]
+          print('tls conformance vector: deterministic, digest ok')
+          "
+          rm -rf /tmp/aster-tls-ks /tmp/aster-tls-recv /tmp/aster-tls-recv-pin /tmp/aster-tls-recv-bad /tmp/aster-tls-recv-plain
+          mkdir -p /tmp/aster-tls-recv /tmp/aster-tls-recv-pin
+          $S tls-identity /tmp/aster-tls-ks/a dev-srv "Aster TLS Server" > /tmp/aster-tls-id-a.txt
+          $S tls-identity /tmp/aster-tls-ks/b dev-cli "Aster TLS Client" > /tmp/aster-tls-id-b.txt
+          # 同一身份重复调用必须复用持久化密钥（指纹不变）
+          $S tls-identity /tmp/aster-tls-ks/a dev-srv "Aster TLS Server" > /tmp/aster-tls-id-a2.txt
+          SRV_PIN=$(sed -n 's/^  publicKeyHash : //p' /tmp/aster-tls-id-a.txt)
+          CLI_PIN=$(sed -n 's/^  publicKeyHash : //p' /tmp/aster-tls-id-b.txt)
+          grep -q "fingerprint   : $(sed -n 's/^  fingerprint   : //p' /tmp/aster-tls-id-a.txt)" /tmp/aster-tls-id-a2.txt
+          test "$(stat -c '%a' /tmp/aster-tls-ks/b/dev-cli.key.pem)" = "600"
+
+          # 首次接触（TOFU）：双方互不预置公钥，各自记录对端 SPKI SHA-256
+          $S lan-serve-tls /tmp/aster-tls-ks/a dev-srv "Aster TLS Server" 127.0.0.1 54433 /tmp/aster-tls-recv 64 tofu > /tmp/aster-tls-serve.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" /tmp/aster-tls-serve.log && break; sleep 0.1; done
+          $S lan-send-tls /tmp/aster-tls-ks/b dev-cli "Aster TLS Client" 127.0.0.1:54433 /tmp/aster-bundle.asterpack /tmp/aster-tls-recv 0 tofu > /tmp/aster-tls-send.log 2>&1
+          wait $SERVER || { cat /tmp/aster-tls-serve.log; exit 1; }
+          grep -q "first contact   : peer dev-srv pin $SRV_PIN" /tmp/aster-tls-send.log
+          grep -q "peer dev-cli pin=$CLI_PIN (first-contact)" /tmp/aster-tls-serve.log
+          grep -q "0 rejected" /tmp/aster-tls-serve.log
+          python3 -c "
+          import pathlib,zipfile
+          src=zipfile.ZipFile('/tmp/aster-bundle.asterpack')
+          assert pathlib.Path('/tmp/aster-tls-recv/manifest.json').read_bytes()==src.read('manifest.json')
+          got=sorted(p.name for p in pathlib.Path('/tmp/aster-tls-recv/chunks').iterdir())
+          want=sorted(n[len('chunks/'):] for n in src.namelist() if n.startswith('chunks/'))
+          assert got==want and all(src.read('chunks/'+n)==(pathlib.Path('/tmp/aster-tls-recv/chunks')/n).read_bytes() for n in want)
+          print('tls first contact: mTLS transfer byte-identical, SPKI pins recorded')
+          "
+
+          # 双向公钥固定：两端都预置对端摘要，握手后判定 allow
+          $S lan-serve-tls /tmp/aster-tls-ks/a dev-srv "Aster TLS Server" 127.0.0.1 54434 /tmp/aster-tls-recv-pin 64 "$CLI_PIN" > /tmp/aster-tls-serve-pin.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" /tmp/aster-tls-serve-pin.log && break; sleep 0.1; done
+          $S lan-send-tls /tmp/aster-tls-ks/b dev-cli "Aster TLS Client" 127.0.0.1:54434 /tmp/aster-bundle.asterpack /tmp/aster-tls-recv-pin 0 "$SRV_PIN" > /tmp/aster-tls-send-pin.log 2>&1
+          wait $SERVER || { cat /tmp/aster-tls-serve-pin.log; exit 1; }
+          grep -q "pinned peer SPKI matches $SRV_PIN" /tmp/aster-tls-send-pin.log
+          grep -q "peer dev-cli pin=$CLI_PIN (allow)" /tmp/aster-tls-serve-pin.log
+          grep -q "0 rejected" /tmp/aster-tls-serve-pin.log
+
+          # 公钥不匹配：客户端必须拒绝，不得降级为明文继续同步
+          mkdir -p /tmp/aster-tls-recv-bad
+          $S lan-serve-tls /tmp/aster-tls-ks/a dev-srv "Aster TLS Server" 127.0.0.1 54435 /tmp/aster-tls-recv-bad 1 tofu > /tmp/aster-tls-serve-bad.log 2>&1 &
+          BAD=$!
+          for i in $(seq 1 50); do grep -q "listening on" /tmp/aster-tls-serve-bad.log && break; sleep 0.1; done
+          if $S lan-send-tls /tmp/aster-tls-ks/b dev-cli "Aster TLS Client" 127.0.0.1:54435 /tmp/aster-bundle.asterpack /tmp/aster-tls-recv-bad 0 0000000000000000000000000000000000000000000000000000000000000000 > /tmp/aster-tls-bad.log 2>&1; then
+            echo "pin mismatch must be rejected"; exit 1
+          fi
+          grep -q "TLS peer rejected: pin-mismatch" /tmp/aster-tls-bad.log
+          wait $BAD || true
+
+          # 明文客户端不得与 TLS 接收端通信（无明文回退）
+          mkdir -p /tmp/aster-tls-recv-plain
+          $S lan-serve-tls /tmp/aster-tls-ks/a dev-srv "Aster TLS Server" 127.0.0.1 54436 /tmp/aster-tls-recv-plain 1 tofu > /tmp/aster-tls-serve-plain.log 2>&1 &
+          PLAIN=$!
+          for i in $(seq 1 50); do grep -q "listening on" /tmp/aster-tls-serve-plain.log && break; sleep 0.1; done
+          if $S lan-send 127.0.0.1:54436 /tmp/aster-bundle.asterpack /tmp/aster-tls-recv-plain > /tmp/aster-tls-plain.log 2>&1; then
+            echo "plaintext must not talk to a TLS listener"; exit 1
+          fi
+          wait $PLAIN || true
+          grep -q "handshake rejected" /tmp/aster-tls-serve-plain.log
+          echo "ADR-017: TLS 1.3 mTLS, TOFU pins, mutual pinning, pin-mismatch rejection and no plaintext fallback verified"
+
       - name: 接收端同步库自检 (版本向量 / 冲突副本 / 墓碑 / 原子入库)
         if: runner.os == 'Linux'
         run: |

@@ -2,6 +2,13 @@
 
 - **Status**: Accepted (owner decision, 2026-12-29). Amends ADR-014 §1 / §4 (U1 mTLS profile) and closes Q9.
 - **Date**: 2026-12-29
+- **Implementation status (Linux landed)**: `aster::sync::tls_policy` (CORE-safe contract, verdicts,
+  conformance vector) and `platform_tls_openssl` (`aster-sync`) implement the Linux backend with
+  system OpenSSL 3.x, a `0600` file keystore, ECDSA P-256 self-signed identities, TLS 1.3 mutual
+  auth, SPKI SHA-256 TOFU / strict pinning, `pin-mismatch` rejection and no plaintext fallback;
+  `tls-contract` / `tls-identity` / `lan-serve-tls` / `lan-send-tls` are covered by unit tests and
+  CI. Windows (Schannel/CNG) and macOS (Security.framework/Keychain) backends currently fail
+  closed; `libsecret` wiring and the six-pair hardware matrix remain.
 
 ## Context
 

@@ -5,12 +5,17 @@
 
 #include <aster/sync/http_message.hpp>
 #include <aster/sync/session.hpp>
+#include <aster/sync/tls_policy.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace aster::sync::platform {
+class ITlsBackend;
+}
 
 namespace aster::sync::lan {
 
@@ -20,6 +25,7 @@ struct LanServerStats {
     std::size_t bytes{0};
     std::size_t rejected{0};
     std::size_t registered{0};
+    std::size_t tls_peers{0};
     bool completed{false};
     bool cancelled{false};
 };
@@ -37,6 +43,9 @@ public:
 
     HttpResponse handle(const HttpRequest& request);
     int serve(std::string_view bind_ip, std::uint16_t port, std::size_t max_requests);
+    /// ADR-017：TLS 1.3 双向认证接收端。同一套路由与状态机，无明文回退。
+    int serve_tls(std::string_view bind_ip, std::uint16_t port, std::size_t max_requests,
+                  platform::ITlsBackend* tls, const TlsPeerPolicy& policy);
 
     const LanServerStats& stats() const noexcept { return stats_; }
     const std::vector<DiscoveredPeer>& peers() const noexcept { return peers_; }

@@ -15,6 +15,7 @@
 #include <aster/sync/prefs_store.hpp>
 #include <aster/sync/session.hpp>
 #include <aster/sync/protocol.hpp>
+#include <aster/sync/tls_policy.hpp>
 #include <aster/sync/trust_db.hpp>
 #include <aster/sync/version_vector.hpp>
 
@@ -22,6 +23,7 @@
 #include "lan_link.hpp"
 #include "lan_server.hpp"
 #include "lan_socket.hpp"
+#include "platform_tls.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -41,7 +43,7 @@
 
 namespace {
 
-constexpr std::string_view kVersion = "0.1.0-s4";
+constexpr std::string_view kVersion = "0.1.0-s4.1";
 
 bool read_file(const char* path, aster::base::ByteBuffer& out) {
     std::ifstream in{path, std::ios::binary};
@@ -62,7 +64,7 @@ bool write_file(const char* path, const aster::base::ByteBuffer& bytes) {
 
 void print_help() {
     std::printf(
-        "aster-sync %.*s — scoped local sync helper (S3: opt-in local LAN bearer)\n\n"
+        "aster-sync %.*s — scoped local sync helper (S3/S4 LAN bearer + ADR-017 mTLS)\n\n"
         "  aster-sync --version           打印版本\n"
         "  aster-sync self-check          协议 / 策略 / 数据层自检\n"
         "  aster-sync protocol-vector     输出确定性协议向量与 SHA-256（跨三平台 CI 比对）\n"
@@ -100,6 +102,15 @@ void print_help() {
         "  aster-sync lan-send <ip:port> <bundle.asterpack> [out-dir] [break-after]\n"
         "                                     经真实链路执行 info → prepare → chunk → cancel；\n"
         "                                     清单作为 CAS 块传输，break-after 模拟断连以验证续传\n"
+        "  aster-sync tls-contract        打印 ADR-017 mTLS 契约向量（JSON + SHA-256，跨平台一致）\n"
+        "  aster-sync tls-identity <keystore-dir> <device-id> [alias]\n"
+        "                                     加载或创建原生 keystore 中的 ECDSA P-256 身份\n"
+        "  aster-sync lan-serve-tls <keystore-dir> <device-id> <alias> <bind-ip> <port> <out-dir>\n"
+        "                         [max-requests] [peer-pin|tofu]\n"
+        "                                     TLS 1.3 双向认证接收端（公钥固定，无明文回退）\n"
+        "  aster-sync lan-send-tls <keystore-dir> <device-id> <alias> <ip:port> <bundle.asterpack>\n"
+        "                         <out-dir> [break-after] [peer-pin|tofu]\n"
+        "                                     经 mTLS 执行完整同步；tofu 表示首次接触记录公钥\n"
         "  aster-sync lan-repack <out-dir> <out.asterpack>\n"
         "                                     接收端由清单 + CAS 块重组并校验 .asterpack\n"
         "  aster-sync bundle-create <file.docx> <out.asterpack>\n"
@@ -628,20 +639,54 @@ std::string make_request(std::string_view method, std::string_view target,
     return out;
 }
 
+/// ADR-017 客户端会话参数：非空时走平台原生 mTLS 后端，空表示 S3 明文骨架。
+struct TlsClient {
+    aster::sync::platform::ITlsBackend* backend{nullptr};
+    aster::sync::TlsPeerPolicy policy;
+    aster::sync::platform::TlsIdentity last_peer;
+};
+
 /// 一次 REST 往返 = 一次本地链路连接；目标在 connect() 之前经出口策略判定。
 std::optional<aster::sync::HttpResponse> lan_exchange(std::string_view target,
                                                        std::string_view request,
-                                                       std::string* error) {
+                                                       std::string* error,
+                                                       TlsClient* tls = nullptr) {
     using namespace aster::sync;
-    lan::LanLinkTransport link;
-    if (!link.open(target)) {
-        *error = "open: " + link.last_error();
-        return std::nullopt;
-    }
-    const std::string raw = link.exchange(request);
-    if (raw.empty()) {
-        *error = "exchange: " + link.last_error();
-        return std::nullopt;
+    std::string raw;
+    if (tls == nullptr) {
+        lan::LanLinkTransport link;
+        if (!link.open(target)) {
+            *error = "open: " + link.last_error();
+            return std::nullopt;
+        }
+        raw = link.exchange(request);
+        if (raw.empty()) {
+            *error = "exchange: " + link.last_error();
+            return std::nullopt;
+        }
+    } else {
+        if (tls->backend == nullptr) {
+            *error = "TLS backend unavailable";
+            return std::nullopt;
+        }
+        std::string ip;
+        std::uint16_t port = kDefaultPort;
+        if (!lan::split_target(target, &ip, &port)) {
+            *error = "invalid target (expected ipv4:port)";
+            return std::nullopt;
+        }
+        const Destination dest = make_ipv4(ip, port);
+        if (dest.family != AddressFamily::IPv4) {
+            *error = "invalid IPv4 literal (no DNS / hostnames allowed)";
+            return std::nullopt;
+        }
+        lan::Socket socket = lan::connect_local(dest, error);
+        if (!socket.valid()) return std::nullopt;
+        auto channel = tls->backend->client_handshake(socket, tls->policy, &tls->last_peer, error);
+        if (!channel) return std::nullopt;
+        if (!channel->write_all(request, error)) return std::nullopt;
+        raw = channel->read_all(error);
+        if (raw.empty()) return std::nullopt;
     }
     auto response = parse_http_response(raw);
     if (!response) {
@@ -1090,6 +1135,120 @@ int lan_serve(int argc, char** argv) {
     return server.serve(argv[2], static_cast<std::uint16_t>(port), max_requests);
 }
 
+int lan_send(const char* target, const char* bundle_path, const char* out_dir,
+             std::size_t break_after, TlsClient* tls);
+
+int tls_contract() {
+    const std::string vector = aster::sync::tls_conformance_vector();
+    std::printf("%s\n", vector.c_str());
+    return 0;
+}
+
+int tls_identity(int argc, char** argv) {
+    if (argc < 4) {
+        print_help();
+        return 2;
+    }
+    const std::string alias = argc >= 5 ? argv[4] : argv[3];
+    auto backend = aster::sync::platform::make_tls_backend(argv[2]);
+    aster::sync::platform::TlsIdentity identity;
+    std::string error;
+    if (!backend->ensure_identity(argv[3], alias, &identity, &error)) {
+        std::fprintf(stderr, "tls-identity: %s\n", error.c_str());
+        return 1;
+    }
+    std::printf("tls-identity: backend=%s keystore=%s\n", backend->backend_name().c_str(),
+                backend->keystore_name().c_str());
+    std::printf("  deviceId      : %s\n", identity.device_id.c_str());
+    std::printf("  alias         : %s\n", identity.alias.c_str());
+    std::printf("  fingerprint   : %s\n", identity.fingerprint.c_str());
+    std::printf("  publicKeyHash : %s\n", identity.public_key_hash.c_str());
+    std::printf("  contract      : mTLS %.*s / %.*s / pin=SPKI-SHA256\n",
+                static_cast<int>(aster::sync::kTlsContractVersion.size()),
+                aster::sync::kTlsContractVersion.data(),
+                static_cast<int>(aster::sync::kTlsMinVersion.size()),
+                aster::sync::kTlsMinVersion.data());
+    std::printf("tls-identity: PASS\n");
+    return 0;
+}
+
+int lan_serve_tls(int argc, char** argv) {
+    // lan-serve-tls <keystore> <device-id> <alias> <bind-ip> <port> <out-dir>
+    //               [max-requests] [peer-pin|tofu]
+    if (argc < 8) {
+        print_help();
+        return 2;
+    }
+    const unsigned long port = std::strtoul(argv[6], nullptr, 10);
+    if (port == 0 || port > 65535ul) {
+        std::fprintf(stderr, "lan-serve-tls: invalid port\n");
+        return 2;
+    }
+    const std::size_t max_requests = argc >= 9
+        ? static_cast<std::size_t>(std::strtoull(argv[8], nullptr, 10)) : 256u;
+    if (max_requests == 0) {
+        std::fprintf(stderr, "lan-serve-tls: max-requests must be positive\n");
+        return 2;
+    }
+    auto backend = aster::sync::platform::make_tls_backend(argv[2]);
+    aster::sync::platform::TlsIdentity identity;
+    std::string error;
+    if (!backend->ensure_identity(argv[3], argv[4], &identity, &error)) {
+        std::fprintf(stderr, "lan-serve-tls: %s\n", error.c_str());
+        return 1;
+    }
+    aster::sync::TlsPeerPolicy policy;
+    if (argc >= 10 && std::strcmp(argv[9], "tofu") != 0) {
+        policy.expected_pin = argv[9];
+    } else {
+        policy.allow_first_contact = true;
+    }
+    std::printf("lan-serve-tls: identity %s pin=%s backend=%s\n", identity.device_id.c_str(),
+                identity.public_key_hash.c_str(), backend->backend_name().c_str());
+    aster::sync::lan::LanSyncServer server{identity.alias, identity.public_key_hash, argv[7]};
+    return server.serve_tls(argv[5], static_cast<std::uint16_t>(port), max_requests,
+                            backend.get(), policy);
+}
+
+int lan_send_tls(int argc, char** argv) {
+    // lan-send-tls <keystore> <device-id> <alias> <ip:port> <bundle> <out-dir>
+    //              [break-after] [peer-pin|tofu]
+    if (argc < 8) {
+        print_help();
+        return 2;
+    }
+    auto backend = aster::sync::platform::make_tls_backend(argv[2]);
+    aster::sync::platform::TlsIdentity identity;
+    std::string error;
+    if (!backend->ensure_identity(argv[3], argv[4], &identity, &error)) {
+        std::fprintf(stderr, "lan-send-tls: %s\n", error.c_str());
+        return 1;
+    }
+    TlsClient tls;
+    tls.backend = backend.get();
+    const bool pinned = argc >= 10 && std::strcmp(argv[9], "tofu") != 0;
+    if (pinned) {
+        tls.policy.expected_pin = argv[9];
+    } else {
+        tls.policy.allow_first_contact = true;
+    }
+    const std::size_t break_after = argc >= 9
+        ? static_cast<std::size_t>(std::strtoull(argv[8], nullptr, 10)) : 0u;
+    const int rc = lan_send(argv[5], argv[6], argv[7], break_after, &tls);
+    if (rc == 0) {
+        std::printf("  tls             : %s / %s, mutual auth TLS 1.3\n",
+                    backend->backend_name().c_str(), backend->keystore_name().c_str());
+        if (pinned) {
+            std::printf("  pin             : pinned peer SPKI matches %s\n",
+                        tls.last_peer.public_key_hash.c_str());
+        } else {
+            std::printf("  first contact   : peer %s pin %s recorded for TOFU\n",
+                        tls.last_peer.device_id.c_str(), tls.last_peer.public_key_hash.c_str());
+        }
+    }
+    return rc;
+}
+
 int lan_repack(const char* out_dir, const char* out_pack) {
     using aster::base::ByteBuffer;
     using aster::base::ByteView;
@@ -1153,7 +1312,7 @@ int lan_repack(const char* out_dir, const char* out_pack) {
 }
 
 int lan_send(const char* target, const char* bundle_path, const char* out_dir,
-             std::size_t break_after) {
+             std::size_t break_after, TlsClient* tls = nullptr) {
     using aster::base::ByteBuffer;
     using aster::base::ByteView;
     using namespace aster::sync;
@@ -1196,7 +1355,7 @@ int lan_send(const char* target, const char* bundle_path, const char* out_dir,
     };
 
     std::string error;
-    const auto info = lan_exchange(target, make_request("GET", kRouteInfo, {}, "application/json"), &error);
+    const auto info = lan_exchange(target, make_request("GET", kRouteInfo, {}, "application/json"), &error, tls);
     if (!info || info->status != 200 || !InfoResponse::decode(info->body)) {
         std::fprintf(stderr, "lan-send: GET /info failed (%s)\n", error.c_str());
         return 1;
@@ -1208,7 +1367,7 @@ int lan_send(const char* target, const char* bundle_path, const char* out_dir,
     prep.missing_hashes = hashes;
     prep.version_vector = {{"lan-client", 1}};
     const auto prepared = lan_exchange(
-        target, make_request("POST", kRoutePrepareSync, prep.encode(), "application/json"), &error);
+        target, make_request("POST", kRoutePrepareSync, prep.encode(), "application/json"), &error, tls);
     if (!prepared || prepared->status != 200) {
         std::fprintf(stderr, "lan-send: prepare-sync failed (%s)\n", error.c_str());
         return 1;
@@ -1246,7 +1405,7 @@ int lan_send(const char* target, const char* bundle_path, const char* out_dir,
                                   "&token=" + granted->tokens[i] +
                                   "&session=" + granted->session_id;
         const auto reply = lan_exchange(
-            target, make_request("POST", route, *body, "application/octet-stream"), &error);
+            target, make_request("POST", route, *body, "application/octet-stream"), &error, tls);
         if (!reply || reply->status != 200) {
             std::fprintf(stderr, "lan-send: chunk %zu failed (%s)\n", i, error.c_str());
             return 1;
@@ -1255,7 +1414,7 @@ int lan_send(const char* target, const char* bundle_path, const char* out_dir,
         ++sent;
     }
     const auto cancelled = lan_exchange(
-        target, make_request("POST", kRouteCancel, "{}", "application/json"), &error);
+        target, make_request("POST", kRouteCancel, "{}", "application/json"), &error, tls);
     if (!cancelled || cancelled->status != 200) {
         std::fprintf(stderr, "lan-send: cancel failed (%s)\n", error.c_str());
         return 1;
@@ -1518,6 +1677,10 @@ int main(int argc, char** argv) {
     if (cmd == "lan-announce") return lan_announce(argc, argv);
     if (cmd == "lan-listen") return lan_listen(argc, argv);
     if (cmd == "lan-serve") return lan_serve(argc, argv);
+    if (cmd == "lan-serve-tls") return lan_serve_tls(argc, argv);
+    if (cmd == "lan-send-tls") return lan_send_tls(argc, argv);
+    if (cmd == "tls-contract") return tls_contract();
+    if (cmd == "tls-identity") return tls_identity(argc, argv);
     if (cmd == "lan-send") {
         return argc >= 4 ? lan_send(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr,
                                     argc >= 6 ? static_cast<std::size_t>(

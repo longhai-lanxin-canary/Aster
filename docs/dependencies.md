@@ -1,7 +1,9 @@
-# Third-Party Dependency Manifest (All Vendored)
+# Third-Party Dependency Manifest (CORE: All Vendored)
 
 > Corresponds to the [Phase 0 exit criteria](roadmap.md#phase-0--foundation): **all dependencies vendored, buildable offline**.
 > Any new dependency must be registered here and pass the `OFFLINE_AUDIT` workflow.
+> The vendoring criterion is scoped to the document CORE; OS-provided TLS/keystore libraries used by
+> the opt-in `aster-sync` process are recorded separately below (ADR-017).
 
 | Dependency | Version | License | Purpose | Path | Network Symbols |
 |---|---|---|---|---|---|
@@ -32,7 +34,22 @@
 | HyperFormula 4.x | Switched to a proprietary license on 2026-12-02, breaking the all-open-source requirement |
 | Aspose / Spire | Commercial licensing, incompatible with all-open-source |
 | System dynamically linked zlib / libzip | Inconsistent versions across three platforms; fails the vendored exit criterion |
-| OpenSSL / Qt Network for S1 mTLS | Not yet vendored; the vendoring / minimal-PKI decision is still open (see ADR-010 and ADR-014) |
+| OpenSSL, Qt Network or any TLS stack linked into a CORE target | The document core stays a pure data layer and is audited for zero TLS symbols; TLS lives only in `aster-sync` (ADR-017) |
+| Qt Network / libcurl in any target | Violates P1 "offline by construction" |
 
-The S3 LAN bearer uses only OS socket APIs (POSIX sockets / Winsock2) inside the separate
-`aster-sync` process; it introduces no new third-party dependency and no symbol in any CORE target.
+## SYNC-Process Platform Libraries (Not Vendored, ADR-017)
+
+The "all dependencies vendored" exit criterion applies to the document CORE. The opt-in
+`aster-sync` process uses OS-provided TLS and keystore libraries only; none is linked into a CORE
+target, and `tools/offline-check/check_symbols.py` fails the audit if any CORE binary carries a
+TLS symbol.
+
+| Platform | Library | Purpose | Keystore / private key | Status |
+|---|---|---|---|---|
+| Linux | System OpenSSL 3.x (`libssl`, `libcrypto`) | TLS 1.3 mutual auth, ECDSA P-256 keygen, self-signed X.509, SPKI SHA-256 pin | `0600` file keystore under the configured directory (libsecret fallback path not yet wired) | Implemented, CI-verified |
+| Windows | Schannel + CNG / DPAPI | TLS 1.3 mutual auth, persisted ECDSA P-256 key | CNG persisted key / Current User certificate store | Pending; backend fails closed |
+| macOS | Security.framework `SSLContext` + Keychain Services | TLS 1.3 mutual auth, `SecIdentityRef` | Keychain | Pending; backend fails closed |
+
+The S3 LAN bearer and the ADR-017 TLS bearer use only OS socket APIs (POSIX sockets / Winsock2) and
+the platform TLS library inside the separate `aster-sync` process; they introduce no vendored
+third-party dependency and no symbol in any CORE target.
