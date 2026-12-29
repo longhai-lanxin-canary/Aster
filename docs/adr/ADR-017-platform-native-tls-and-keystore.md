@@ -7,8 +7,11 @@
   system OpenSSL 3.x, a `0600` file keystore, ECDSA P-256 self-signed identities, TLS 1.3 mutual
   auth, SPKI SHA-256 TOFU / strict pinning, `pin-mismatch` rejection and no plaintext fallback;
   `tls-contract` / `tls-identity` / `lan-serve-tls` / `lan-send-tls` are covered by unit tests and
-  CI. Windows (Schannel/CNG) and macOS (Security.framework/Keychain) backends currently fail
-  closed; `libsecret` wiring and the six-pair hardware matrix remain.
+  CI. `trust.db` binds the real ECDSA certificate fingerprint and SPKI SHA-256 (`keySource=tls-spki`),
+  persists TOFU peers and revocations across restarts, drives `TlsPeerPolicy` trusted/revoked pin
+  sets and rejects identity drift, unknown keys and revoked keys. Windows (Schannel/CNG) and macOS
+  (Security.framework/Keychain) backends currently fail closed; `libsecret` wiring and the six-pair
+  hardware matrix remain.
 
 ## Context
 
@@ -59,11 +62,15 @@ is vendored into the repository and private keys stay in OS-managed storage.
    Egress policy (`evaluate_egress`), interface whitelist (`interface_policy`) and bounded
    listeners remain mandatory before any TLS handshake.
 
-5. **Trust ledger continuity.** `TrustDatabase` (`trust.db`) keeps the local identity,
-   PIN-hashed invitations, TOFU pins and revocations. The placeholder device commitments in
-   `LocalIdentity::fingerprint` / `key_hash` are replaced by the real ECDSA certificate public-key
-   SHA-256 once the backend creates the persistent key; `POST /register` stays metadata-only until
-   mutual TLS is established.
+5. **Trust ledger continuity (landed on Linux).** `TrustDatabase` (`trust.db`) keeps the local
+   identity, PIN-hashed invitations, TOFU pins and revocations. `bind_tls_identity` replaces the
+   placeholder device commitments in `LocalIdentity::fingerprint` / `key_hash` with the real ECDSA
+   certificate DER SHA-256 and SPKI SHA-256 (`keySource=tls-spki`; legacy databases without
+   `keySource` stay readable as `placeholder`), and `create_identity` can no longer downgrade a
+   bound identity. `record_tofu_peer` persists verified peers, `trusted_pins()` / `revoked_pins()`
+   drive `TlsPeerPolicy` on every subsequent handshake, and `trust-init` / `lan-serve-tls` /
+   `lan-send-tls` reject identity drift, unknown keys and revoked keys. `POST /register` stays
+   metadata-only until mutual TLS is established.
 
 ## Rationale
 

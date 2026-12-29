@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace aster::sync {
 
@@ -39,9 +40,14 @@ inline constexpr std::string_view tls_verdict_name(TlsVerdict verdict) noexcept 
     return "unknown";
 }
 
-/// 对端公钥固定策略：`expected_pin` 是证书公钥 SPKI 的 SHA-256 十六进制摘要。
+/// 对端公钥固定策略：pin 是证书公钥 SPKI 的 SHA-256 十六进制摘要。
+/// `expected_pin` 用于严格单点固定；`trusted_pins` / `revoked_pins` 由持久化
+/// `trust.db` 提供，使 TOFU 结果与撤销记录跨进程重启持续生效。
+/// 判定优先级：无效摘要 > 撤销 > 单点固定 > 已钉扎集合 > 首次接触。
 struct TlsPeerPolicy {
     std::string expected_pin;
+    std::vector<std::string> trusted_pins;
+    std::vector<std::string> revoked_pins;
     bool allow_first_contact{false};
     bool revoked{false};
 };

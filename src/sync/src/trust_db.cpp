@@ -2,6 +2,7 @@
 
 #include <aster/base/sha256.hpp>
 #include <aster/sync/json.hpp>
+#include <aster/sync/tls_policy.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -212,8 +213,11 @@ Result<void> TrustDatabase::load() {
     const auto alias = str_field(*device, "alias");
     const auto fingerprint = str_field(*device, "fingerprint");
     const auto key_hash = str_field(*device, "keyHash");
+    // 兼容 ADR-017 之前的 trust.db：缺省 keySource 视为占位身份。
+    const auto key_source = str_field(*device, "keySource").value_or("placeholder");
     if (!device_id || device_id->empty() || !alias || !fingerprint ||
-        !is_hex64(*fingerprint) || !key_hash || !is_hex64(*key_hash)) {
+        !is_hex64(*fingerprint) || !key_hash || !is_hex64(*key_hash) ||
+        (key_source != "placeholder" && key_source != "tls-spki")) {
         return Error::make(ErrorCode::CorruptData, "invalid trust.db device identity");
     }
     const auto* invitations = root->find("invitations");
@@ -241,6 +245,7 @@ Result<void> TrustDatabase::load() {
     identity_.alias = *alias;
     identity_.fingerprint = *fingerprint;
     identity_.key_hash = *key_hash;
+    identity_.key_source = key_source;
     return {};
 }
 
@@ -253,6 +258,7 @@ Result<void> TrustDatabase::save() const {
     device.set("deviceId", Json::string_value(identity_.device_id));
     device.set("fingerprint", Json::string_value(identity_.fingerprint));
     device.set("keyHash", Json::string_value(identity_.key_hash));
+    device.set("keySource", Json::string_value(identity_.key_source));
 
     Json invitations = Json::array_value();
     for (const auto& inv : store_.invitations()) invitations.push(encode_invitation(inv));
@@ -275,13 +281,86 @@ Result<LocalIdentity> TrustDatabase::create_identity(std::string device_id, std:
         return Error::make(ErrorCode::AlreadyExists,
                            "trust.db is already bound to a different device identity");
     }
+    // 已绑定真实 TLS 身份时不得回退为占位摘要，否则可借 trust-init 覆盖设备公钥。
+    if (is_tls_bound()) {
+        identity_.alias = std::move(alias);
+        const auto saved = save();
+        if (!saved) return saved.error();
+        return identity_;
+    }
     identity_.device_id = device_id;
     identity_.alias = std::move(alias);
     identity_.fingerprint = sha256_hex("aster-device-fingerprint:" + identity_.device_id);
     identity_.key_hash = sha256_hex("aster-device-key:" + identity_.device_id);
+    identity_.key_source = "placeholder";
     const auto saved = save();
     if (!saved) return saved.error();
     return identity_;
+}
+
+Result<LocalIdentity> TrustDatabase::bind_tls_identity(std::string_view fingerprint,
+                                                       std::string_view public_key_hash,
+                                                       std::string_view alias) {
+    if (!has_identity()) {
+        return Error::make(ErrorCode::InvalidArgument, "device identity not initialized");
+    }
+    if (!is_hex64(fingerprint) || !is_hex64(public_key_hash)) {
+        return Error::make(ErrorCode::InvalidArgument,
+                           "TLS identity requires 64-hex fingerprint and SPKI pin");
+    }
+    if (is_tls_bound() && (identity_.fingerprint != fingerprint ||
+                           identity_.key_hash != public_key_hash)) {
+        return Error::make(ErrorCode::AlreadyExists,
+                           "trust.db is already bound to a different TLS identity");
+    }
+    identity_.fingerprint = std::string{fingerprint};
+    identity_.key_hash = std::string{public_key_hash};
+    identity_.key_source = "tls-spki";
+    if (!alias.empty()) identity_.alias = std::string{alias};
+    const auto saved = save();
+    if (!saved) return saved.error();
+    return identity_;
+}
+
+Result<TrustEntry> TrustDatabase::record_tofu_peer(std::string_view fingerprint,
+                                                   std::string_view pinned_key_hash,
+                                                   std::uint64_t now_ms) {
+    (void)now_ms;
+    if (!has_identity()) {
+        return Error::make(ErrorCode::InvalidArgument, "device identity not initialized");
+    }
+    if (!is_hex64(fingerprint) || !is_hex64(pinned_key_hash)) {
+        return Error::make(ErrorCode::InvalidArgument,
+                           "TOFU peer requires 64-hex fingerprint and SPKI pin");
+    }
+    // 同一公钥已绑定其他设备、已被撤销，或同一设备换了密钥，都不得静默覆盖。
+    for (const auto& entry : store_.trusted_entries()) {
+        if (entry.pinned_key_hash == pinned_key_hash) {
+            if (entry.state == TrustState::Revoked) {
+                return Error::make(ErrorCode::AlreadyExists,
+                                   "peer SPKI pin has been revoked");
+            }
+            if (entry.fingerprint == fingerprint) return entry;   // TOFU 幂等
+            return Error::make(ErrorCode::AlreadyExists,
+                               "peer SPKI pin is already bound to another device");
+        }
+        if (entry.fingerprint == fingerprint && entry.state == TrustState::Active) {
+            return Error::make(ErrorCode::AlreadyExists,
+                               "trusted peer changed its key; re-pair explicitly");
+        }
+    }
+    TrustEntry entry;
+    entry.fingerprint = std::string{fingerprint};
+    entry.pinned_key_hash = std::string{pinned_key_hash};
+    entry.pair_id = "tofu:" + std::string{pinned_key_hash.substr(0, 16)};
+    entry.state = TrustState::Active;
+    entry.sync_scope = {"documents", "preferences"};
+    if (!store_.trust_peer(entry)) {
+        return Error::make(ErrorCode::AlreadyExists, "cannot persist TOFU peer");
+    }
+    const auto saved = save();
+    if (!saved) return saved.error();
+    return entry;
 }
 
 Result<bool> TrustDatabase::create_invitation(std::string room_id, std::string peer_fingerprint,
@@ -356,6 +435,22 @@ bool TrustDatabase::is_active(std::string_view fingerprint) const noexcept {
 
 std::vector<TrustEntry> TrustDatabase::trusted_entries() const {
     return store_.trusted_entries();
+}
+
+std::vector<std::string> TrustDatabase::trusted_pins() const {
+    std::vector<std::string> out;
+    for (const auto& entry : store_.trusted_entries()) {
+        if (entry.state == TrustState::Active) out.push_back(entry.pinned_key_hash);
+    }
+    return out;
+}
+
+std::vector<std::string> TrustDatabase::revoked_pins() const {
+    std::vector<std::string> out;
+    for (const auto& entry : store_.trusted_entries()) {
+        if (entry.state == TrustState::Revoked) out.push_back(entry.pinned_key_hash);
+    }
+    return out;
 }
 
 std::vector<Invitation> TrustDatabase::pending_invitations() const {

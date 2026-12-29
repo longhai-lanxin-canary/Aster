@@ -199,7 +199,7 @@ jobs:
           import hashlib,pathlib
           lines=pathlib.Path('/tmp/aster-tls-contract.txt').read_text().strip().splitlines()
           assert len(lines)==2 and hashlib.sha256(lines[0].encode()).hexdigest()==lines[1]
-          assert lines[1]=='87c666d1a4aba382b3c748a47a9da203c45af6774a3b59496df69689916afe1e', lines[1]
+          assert lines[1]=='55b76e3e988d3eec5785a9dff412f2984874f1d0e719b7bce2e081c054ddb641', lines[1]
           print('tls conformance vector: deterministic, digest ok')
           "
           rm -rf /tmp/aster-tls-ks /tmp/aster-tls-recv /tmp/aster-tls-recv-pin /tmp/aster-tls-recv-bad /tmp/aster-tls-recv-plain
@@ -264,6 +264,92 @@ jobs:
           wait $PLAIN || true
           grep -q "handshake rejected" /tmp/aster-tls-serve-plain.log
           echo "ADR-017: TLS 1.3 mTLS, TOFU pins, mutual pinning, pin-mismatch rejection and no plaintext fallback verified"
+
+      - name: "信任台账与原生 TLS 身份闭环自检 (ADR-017 / 真实 SPKI / TOFU 持久化 / 撤销)"
+        if: runner.os == 'Linux'
+        run: |
+          S=./build/tools/astersync/aster-sync
+          T=/tmp/aster-tls-trust
+          rm -rf $T && mkdir -p $T/recv1 $T/recv2 $T/recv3 $T/recv4
+          $S trust-init $T/a.db "Aster Server" dev-srv $T/ks/a > $T/init-a.log
+          $S trust-init $T/b.db "Aster Client" dev-cli $T/ks/b > $T/init-b.log
+          SRV_ID=$($S tls-identity $T/ks/a dev-srv "Aster Server")
+          CLI_ID=$($S tls-identity $T/ks/b dev-cli "Aster Client")
+          SRV_FP=$(printf '%s\n' "$SRV_ID" | sed -n 's/^  fingerprint   : //p')
+          SRV_PIN=$(printf '%s\n' "$SRV_ID" | sed -n 's/^  publicKeyHash : //p')
+          CLI_FP=$(printf '%s\n' "$CLI_ID" | sed -n 's/^  fingerprint   : //p')
+          CLI_PIN=$(printf '%s\n' "$CLI_ID" | sed -n 's/^  publicKeyHash : //p')
+          grep -q "keySource   : tls-spki" $T/init-a.log
+          grep -q "fingerprint : $SRV_FP" $T/init-a.log
+          grep -q "keyHash     : $SRV_PIN" $T/init-a.log
+          python3 -c "
+          import json,pathlib
+          for p,pin,fp in [('$T/a.db','$SRV_PIN','$SRV_FP'),('$T/b.db','$CLI_PIN','$CLI_FP')]:
+              d=json.loads(pathlib.Path(p).read_text())['device']
+              assert d['keySource']=='tls-spki' and d['keyHash']==pin and d['fingerprint']==fp
+          print('trust.db bound to real ECDSA identity')
+          "
+
+          # 首次接触：双向 TOFU 落盘 + 完整 CAS 传输字节一致
+          $S lan-serve-tls $T/ks/a dev-srv "Aster Server" 127.0.0.1 54541 $T/recv1 64 tofu $T/a.db > $T/srv1.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" $T/srv1.log && break; sleep 0.1; done
+          $S lan-send-tls $T/ks/b dev-cli "Aster Client" 127.0.0.1:54541 /tmp/aster-bundle.asterpack $T/recv1 0 tofu $T/b.db > $T/cli1.log 2>&1
+          wait $SERVER || { cat $T/srv1.log; exit 1; }
+          grep -q "peer dev-cli pin=$CLI_PIN (first-contact)" $T/srv1.log
+          grep -q "persisted TOFU pin $CLI_PIN" $T/srv1.log
+          grep -q "first contact   : peer dev-srv pin $SRV_PIN" $T/cli1.log
+          python3 -c "
+          import json,pathlib,zipfile
+          a=json.loads(pathlib.Path('$T/a.db').read_text())
+          b=json.loads(pathlib.Path('$T/b.db').read_text())
+          assert a['trusted'][0]['fingerprint']=='$CLI_FP' and a['trusted'][0]['pinnedKeyHash']=='$CLI_PIN'
+          assert b['trusted'][0]['fingerprint']=='$SRV_FP' and b['trusted'][0]['pinnedKeyHash']=='$SRV_PIN'
+          src=zipfile.ZipFile('/tmp/aster-bundle.asterpack')
+          assert pathlib.Path('$T/recv1/manifest.json').read_bytes()==src.read('manifest.json')
+          got=sorted(p.name for p in pathlib.Path('$T/recv1/chunks').iterdir())
+          want=sorted(n[len('chunks/'):] for n in src.namelist() if n.startswith('chunks/'))
+          assert got==want and all(src.read('chunks/'+n)==(pathlib.Path('$T/recv1/chunks')/n).read_bytes() for n in want)
+          print('TOFU persisted both sides, CAS transfer byte-identical')
+          "
+
+          # 第二次同步：仅使用已钉扎公钥，不再触发首次接触
+          $S lan-serve-tls $T/ks/a dev-srv "Aster Server" 127.0.0.1 54542 $T/recv2 64 tofu $T/a.db > $T/srv2.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" $T/srv2.log && break; sleep 0.1; done
+          $S lan-send-tls $T/ks/b dev-cli "Aster Client" 127.0.0.1:54542 /tmp/aster-bundle.asterpack $T/recv2 0 tofu $T/b.db > $T/cli2.log 2>&1
+          wait $SERVER || { cat $T/srv2.log; exit 1; }
+          grep -q "peer dev-cli pin=$CLI_PIN (allow)" $T/srv2.log
+          ! grep -q "first-contact" $T/srv2.log
+
+          # 身份漂移：已绑定真实证书的 trust.db 不得换用另一套密钥
+          if $S trust-init $T/a.db "Aster Server" dev-srv $T/ks/other > $T/drift.log 2>&1; then
+            echo "TLS identity drift must be rejected"; exit 1
+          fi
+          grep -q "already bound to a different TLS identity" $T/drift.log
+
+          # 未知设备公钥：严格公钥集合拒绝 TOFU 降级
+          $S trust-init $T/c.db "Rogue Client" dev-rogue $T/ks/c > /dev/null
+          $S lan-serve-tls $T/ks/a dev-srv "Aster Server" 127.0.0.1 54543 $T/recv3 1 tofu $T/a.db > $T/srv3.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" $T/srv3.log && break; sleep 0.1; done
+          if $S lan-send-tls $T/ks/c dev-rogue "Rogue Client" 127.0.0.1:54543 /tmp/aster-bundle.asterpack $T/recv3 0 tofu $T/c.db > $T/cli3.log 2>&1; then
+            echo "unknown peer pin must be rejected"; exit 1
+          fi
+          wait $SERVER || true
+          grep -q "handshake rejected (TLS peer rejected: pin-mismatch)" $T/srv3.log
+
+          # 撤销：已撤销的公钥在重启后仍被拒绝（无 TOFU 复活）
+          $S trust-revoke $T/a.db "$CLI_FP" > /dev/null
+          $S lan-serve-tls $T/ks/a dev-srv "Aster Server" 127.0.0.1 54544 $T/recv4 1 tofu $T/a.db > $T/srv4.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" $T/srv4.log && break; sleep 0.1; done
+          if $S lan-send-tls $T/ks/b dev-cli "Aster Client" 127.0.0.1:54544 /tmp/aster-bundle.asterpack $T/recv4 0 "$SRV_PIN" $T/b.db > $T/cli4.log 2>&1; then
+            echo "revoked peer pin must be rejected"; exit 1
+          fi
+          wait $SERVER || true
+          grep -q "handshake rejected (TLS peer rejected: revoked)" $T/srv4.log
+          echo "ADR-017: real SPKI identity, persistent TOFU, identity-drift protection and revocation verified"
 
       - name: 接收端同步库自检 (版本向量 / 冲突副本 / 墓碑 / 原子入库)
         if: runner.os == 'Linux'

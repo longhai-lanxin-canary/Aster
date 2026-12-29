@@ -6,6 +6,7 @@
 #include <aster/base/sha256.hpp>
 #include <aster/sync/json.hpp>
 #include <aster/sync/protocol.hpp>
+#include <aster/sync/trust_db.hpp>
 
 #include <cstdio>
 #include <filesystem>
@@ -219,6 +220,7 @@ int LanSyncServer::serve(std::string_view bind_ip, std::uint16_t port,
     std::printf("lan-serve: listening on %.*s:%u (max %zu requests)\n",
                 static_cast<int>(bind_ip.size()), bind_ip.data(), static_cast<unsigned>(port),
                 max_requests);
+    std::fflush(stdout);   // 就绪信号必须立即可见，便于对端/测试及时连接
     int rc = 0;
     while (!stop_ && max_requests > 0) {
         --max_requests;
@@ -257,7 +259,7 @@ int LanSyncServer::serve(std::string_view bind_ip, std::uint16_t port,
 
 int LanSyncServer::serve_tls(std::string_view bind_ip, std::uint16_t port,
                              std::size_t max_requests, platform::ITlsBackend* tls,
-                             const TlsPeerPolicy& policy) {
+                             const TlsPeerPolicy& policy, TrustDatabase* trust_db) {
     if (tls == nullptr) {
         std::fprintf(stderr, "lan-serve-tls: TLS backend unavailable\n");
         return 1;
@@ -277,6 +279,7 @@ int LanSyncServer::serve_tls(std::string_view bind_ip, std::uint16_t port,
     std::printf("lan-serve-tls: listening on %.*s:%u (TLS 1.3 mTLS, max %zu requests)\n",
                 static_cast<int>(bind_ip.size()), bind_ip.data(), static_cast<unsigned>(port),
                 max_requests);
+    std::fflush(stdout);   // 就绪信号必须立即可见，避免等待方撞上 accept 超时
     int rc = 0;
     while (!stop_ && max_requests > 0) {
         --max_requests;
@@ -290,8 +293,14 @@ int LanSyncServer::serve_tls(std::string_view bind_ip, std::uint16_t port,
             continue;
         }
         error.clear();
+        TlsPeerPolicy effective = policy;
+        if (trust_db != nullptr) {
+            effective.trusted_pins = trust_db->trusted_pins();
+            effective.revoked_pins = trust_db->revoked_pins();
+            effective.allow_first_contact = true;
+        }
         platform::TlsIdentity identity;
-        auto channel = tls->server_handshake(connection, policy, &identity, &error);
+        auto channel = tls->server_handshake(connection, effective, &identity, &error);
         if (!channel) {
             ++stats_.rejected;
             std::fprintf(stderr, "lan-serve-tls: handshake rejected (%s)\n", error.c_str());
@@ -302,6 +311,18 @@ int LanSyncServer::serve_tls(std::string_view bind_ip, std::uint16_t port,
         std::printf("lan-serve-tls: peer %s pin=%s (%s)\n", identity.device_id.c_str(),
                     identity.public_key_hash.c_str(),
                     std::string{tls_verdict_name(verdict)}.c_str());
+        if (trust_db != nullptr && verdict == TlsVerdict::FirstContact) {
+            auto recorded = trust_db->record_tofu_peer(identity.fingerprint,
+                                                       identity.public_key_hash, 0u);
+            if (!recorded) {
+                ++stats_.rejected;
+                std::fprintf(stderr, "lan-serve-tls: cannot persist TOFU peer (%s)\n",
+                             recorded.error().message.c_str());
+                continue;
+            }
+            std::printf("lan-serve-tls: persisted TOFU pin %s (%s)\n",
+                        identity.public_key_hash.c_str(), recorded.value().pair_id.c_str());
+        }
         const std::string raw = channel->read_all(&error);
         if (raw.empty()) {
             std::fprintf(stderr, "lan-serve-tls: %s\n", error.c_str());

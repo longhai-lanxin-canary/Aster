@@ -1,6 +1,7 @@
 #include <aster/sync/identity.hpp>
 
 #include <aster/base/sha256.hpp>
+#include <aster/sync/tls_policy.hpp>
 
 #include <utility>
 
@@ -102,6 +103,25 @@ KeyCheck TrustStore::verify_key(std::string_view fingerprint,
     if (it->second.state != TrustState::Active) return KeyCheck::FirstContact;
     return it->second.pinned_key_hash == presented_key_hash ? KeyCheck::Match
                                                             : KeyCheck::Mismatch;
+}
+
+bool TrustStore::trust_peer(TrustEntry entry) {
+    if (entry.fingerprint.empty() || entry.state != TrustState::Active ||
+        entry.pinned_key_hash.size() != kTlsPinHexLength) {
+        return false;
+    }
+    for (const char c : entry.pinned_key_hash) {
+        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        if (!hex) return false;
+    }
+    const auto it = trusted_.find(entry.fingerprint);
+    if (it != trusted_.end() &&
+        (it->second.state == TrustState::Revoked ||
+         it->second.pinned_key_hash != entry.pinned_key_hash)) {
+        return false;
+    }
+    trusted_.insert_or_assign(entry.fingerprint, std::move(entry));
+    return true;
 }
 
 bool TrustStore::revoke(std::string_view fingerprint) noexcept {

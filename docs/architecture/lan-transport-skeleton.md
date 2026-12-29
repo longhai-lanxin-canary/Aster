@@ -127,7 +127,10 @@ as TOFU first contact (`tofu`) or against a pre-shared pin, and `pin-mismatch` /
 malformed pins terminate the handshake before any HTTP byte is exchanged. Plaintext clients cannot
 talk to a TLS listener (verified in CI), and CORE targets are audited to contain zero TLS symbols.
 `tls-contract` prints the deterministic contract vector (JSON + SHA-256, digest pinned in CI);
-`tls-identity` prints the certificate fingerprint and SPKI pin to compare out of band. Windows
+`tls-identity` prints the certificate fingerprint and SPKI pin to compare out of band. An optional
+trailing `trust.db` binds the real certificate/SPKI identity (`keySource=tls-spki`), persists TOFU
+pins on both sides, drives the trusted/revoked pin sets for subsequent handshakes, and rejects
+identity drift, unknown keys and revoked keys. Windows
 (Schannel/CNG) and macOS (Security.framework/Keychain) backends are still pending and fail closed.
 
 ## Still open

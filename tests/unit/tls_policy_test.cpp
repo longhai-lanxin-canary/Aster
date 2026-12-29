@@ -47,7 +47,26 @@ void test_pin_policy() {
                 sync::TlsVerdict::InvalidCertificate);
     ASTER_CHECK(sync::evaluate_tls_pin(std::string(64u, 'A'), first_contact) ==
                 sync::TlsVerdict::InvalidCertificate);
-    ASTER_CHECK(sync::evaluate_tls_pin(good, sync::TlsPeerPolicy{.expected_pin = "zz"}) ==
+    sync::TlsPeerPolicy malformed_pinned;
+    malformed_pinned.expected_pin = "zz";
+    ASTER_CHECK(sync::evaluate_tls_pin(good, malformed_pinned) ==
+                sync::TlsVerdict::InvalidCertificate);
+
+    // 持久化信任台账驱动的公钥集合：已知集合内严格放行，集合外拒绝 TOFU，撤销优先。
+    sync::TlsPeerPolicy trusted_set;
+    trusted_set.allow_first_contact = true;
+    trusted_set.trusted_pins.push_back(good);
+    ASTER_CHECK(sync::evaluate_tls_pin(good, trusted_set) == sync::TlsVerdict::Allow);
+    ASTER_CHECK(sync::evaluate_tls_pin(other, trusted_set) == sync::TlsVerdict::PinMismatch);
+    trusted_set.revoked_pins.push_back(good);
+    ASTER_CHECK(sync::evaluate_tls_pin(good, trusted_set) == sync::TlsVerdict::Revoked);
+    trusted_set.revoked_pins.clear();
+    trusted_set.revoked_pins.push_back("not-a-pin");
+    ASTER_CHECK(sync::evaluate_tls_pin(good, trusted_set) ==
+                sync::TlsVerdict::InvalidCertificate);
+    sync::TlsPeerPolicy malformed_trusted;
+    malformed_trusted.trusted_pins.push_back("zz");
+    ASTER_CHECK(sync::evaluate_tls_pin(good, malformed_trusted) ==
                 sync::TlsVerdict::InvalidCertificate);
 }
 
@@ -111,6 +130,12 @@ void test_conformance_vector() {
         ASTER_CHECK(revoked != nullptr && revoked->as_string() == "revoked");
         const auto* malformed = checks->find("malformedPin");
         ASTER_CHECK(malformed != nullptr && malformed->as_string() == "invalid-certificate");
+        const auto* trusted_allow = checks->find("trustedSetAllow");
+        ASTER_CHECK(trusted_allow != nullptr && trusted_allow->as_string() == "allow");
+        const auto* trusted_mismatch = checks->find("trustedSetMismatch");
+        ASTER_CHECK(trusted_mismatch != nullptr && trusted_mismatch->as_string() == "pin-mismatch");
+        const auto* revoked_set = checks->find("revokedSet");
+        ASTER_CHECK(revoked_set != nullptr && revoked_set->as_string() == "revoked");
     }
     const auto* verdicts = root->find("verdicts");
     ASTER_CHECK(verdicts != nullptr && verdicts->type() == sync::JsonType::Array);

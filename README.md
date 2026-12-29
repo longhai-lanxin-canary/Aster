@@ -37,8 +37,10 @@ Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shel
 > **ADR-017 mTLS is live on Linux**: platform backend `system-openssl` + `0600` file keystore,
 > ECDSA P-256 self-signed per-device identities, TLS 1.3 mutual auth with SPKI SHA-256 pinning
 > (TOFU first contact, strict pinned mode, `pin-mismatch` rejection, **no plaintext fallback**),
-> a `tls-contract` conformance vector pinned by digest in CI, and `lan-serve-tls` / `lan-send-tls`
-> moving the same CAS bundle over mTLS; Windows Schannel and macOS Security.framework backends plus
+> a `tls-contract` conformance vector pinned by digest in CI, `lan-serve-tls` / `lan-send-tls`
+> moving the same CAS bundle over mTLS, and `trust.db` bound to the real ECDSA certificate/SPKI pin
+> with TOFU peers and revocations persisted across restarts (identity drift, unknown keys and
+> revoked keys rejected); Windows Schannel and macOS Security.framework backends plus
 > Bluetooth OOB are next ([ADR-017](docs/adr/ADR-017-platform-native-tls-and-keystore.md)); see
 > [Offline P2P Sync Architecture](docs/architecture/offline-p2p-sync-design.md) and
 > [LAN Transport Bearer notes](docs/architecture/lan-transport-skeleton.md).
@@ -116,7 +118,7 @@ ctest --test-dir build --output-on-failure
 ./build/tools/astersync/aster-sync lan-guide
 ./build/tools/astersync/aster-sync lan-listen 127.0.0.1 4000 &
 ./build/tools/astersync/aster-sync lan-announce 127.0.0.1 "My Laptop" fp-device 3
-./build/tools/astersync/aster-sync trust-init trust.db "My Laptop" device-A
+./build/tools/astersync/aster-sync trust-init trust.db "My Laptop" device-A tls-keys/
 ./build/tools/astersync/aster-sync trust-show trust.db
 ./build/tools/astersync/aster-sync tls-contract
 ./build/tools/astersync/aster-sync tls-identity tls-keys/ device-A "My Laptop"
@@ -160,11 +162,11 @@ ctest --test-dir build --output-on-failure
 | `lan-register` | Send `POST /register` with this device's discovery metadata and print the responder's identity |
 | `lan-guide` | Print the identical routerless hotspot guide for Windows / macOS / Linux / phone |
 | `lan-announce` / `lan-listen` | Send a bounded `ASTER/1` UDP multicast announcement / listen for a bounded discovery window on a whitelisted interface |
-| `trust-init` / `trust-show` | Create the persistent local identity in `trust.db` / print identity, trusted peers and pending invitations |
+| `trust-init` / `trust-show` | Create the persistent local identity in `trust.db` (optional `keystore-dir` binds the real ECDSA identity / SPKI pin) / print identity, `keySource`, trusted peers and pending invitations |
 | `trust-invite` / `trust-pin` / `trust-confirm` / `trust-activate` / `trust-revoke` | Full pairing handshake with persisted hashed-PIN invitations, mutual confirmation, TOFU pinning and revocation |
 | `tls-contract` | Print the ADR-017 mTLS contract vector (deterministic JSON + SHA-256, pinned by digest in CI to enforce U1 across platforms) |
 | `tls-identity` | Load or create the persistent ECDSA P-256 identity in the platform keystore (Linux build: `0600` files under the keystore directory) and print its certificate fingerprint and SPKI SHA-256 pin |
-| `lan-serve-tls` / `lan-send-tls` | Run the bounded receiver / full `info → prepare-sync → chunk → cancel` sync over TLS 1.3 mutual authentication with SPKI pinning (`tofu` for first contact, hex pin for strict mode) and no plaintext fallback |
+| `lan-serve-tls` / `lan-send-tls` | Run the bounded receiver / full `info → prepare-sync → chunk → cancel` sync over TLS 1.3 mutual authentication with SPKI pinning (`tofu` for first contact, hex pin for strict mode) and no plaintext fallback; optional trailing `trust.db` binds the real local identity, persists TOFU pins on both sides, and enforces revocation and identity-drift protection |
 | `lan-announce` / `lan-listen` | Explicitly bounded UDP multicast discovery on `224.0.0.167:53317` (TTL=1, ≤10 datagrams / ≤30 s window): send `ASTER/1` + `DeviceInfo` announcements from a whitelisted interface, or join the group on that interface only and list unique devices |
 | `bundle-create` / `bundle-apply` | Pack a `.docx` into a transport-independent CAS `.asterpack` (manifest + `chunks/<sha256>`) / rebuild a `.docx`, verifying every part hash |
 | `bundle-inspect` / `bundle-diff` | Print manifest, part/chunk stats and version vector / report the chunks and bytes a receiver must fetch to move between two bundles |

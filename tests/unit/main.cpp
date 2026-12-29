@@ -25,6 +25,7 @@ void register_sync_lan_tests();
 void register_multicast_tests();
 void register_interface_policy_tests();
 void register_tls_policy_tests();
+void register_tls_trust_tests();
 
 int main() {
     ASTER_CASE("base: Result / MemoryStorage / bytes_equal", test_base);
@@ -51,6 +52,7 @@ int main() {
     register_sync_lan_tests();
     register_interface_policy_tests();
     register_tls_policy_tests();
+    register_tls_trust_tests();
     register_multicast_tests();
     return ::aster::test::summary();
 }

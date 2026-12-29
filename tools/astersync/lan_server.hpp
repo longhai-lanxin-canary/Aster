@@ -13,8 +13,11 @@
 #include <string_view>
 #include <vector>
 
-namespace aster::sync::platform {
+namespace aster::sync {
+class TrustDatabase;
+namespace platform {
 class ITlsBackend;
+}
 }
 
 namespace aster::sync::lan {
@@ -44,8 +47,10 @@ public:
     HttpResponse handle(const HttpRequest& request);
     int serve(std::string_view bind_ip, std::uint16_t port, std::size_t max_requests);
     /// ADR-017：TLS 1.3 双向认证接收端。同一套路由与状态机，无明文回退。
+    /// trust_db 非空时每次握手前刷新已钉扎/已撤销公钥集合，并在首次接触后持久化 TOFU 结果。
     int serve_tls(std::string_view bind_ip, std::uint16_t port, std::size_t max_requests,
-                  platform::ITlsBackend* tls, const TlsPeerPolicy& policy);
+                  platform::ITlsBackend* tls, const TlsPeerPolicy& policy,
+                  TrustDatabase* trust_db = nullptr);
 
     const LanServerStats& stats() const noexcept { return stats_; }
     const std::vector<DiscoveredPeer>& peers() const noexcept { return peers_; }

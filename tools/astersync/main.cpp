@@ -43,7 +43,7 @@
 
 namespace {
 
-constexpr std::string_view kVersion = "0.1.0-s4.1";
+constexpr std::string_view kVersion = "0.1.0-s4.2";
 
 bool read_file(const char* path, aster::base::ByteBuffer& out) {
     std::ifstream in{path, std::ios::binary};
@@ -70,8 +70,8 @@ void print_help() {
         "  aster-sync protocol-vector     输出确定性协议向量与 SHA-256（跨三平台 CI 比对）\n"
         "  aster-sync egress-check        校验出口策略：公网必须拒绝\n"
         "  aster-sync trust-check         TOFU / PIN / 双向确认 / 撤销 / 防重放自检\n"
-        "  aster-sync trust-init <trust.db> <alias> [device-id]\n"
-        "                                     创建本机身份并落盘（指纹 / 公钥摘要占位）\n"
+        "  aster-sync trust-init <trust.db> <alias> [device-id] [keystore-dir]\n"
+        "                                     创建本机身份并落盘；提供 keystore-dir 时绑定真实 TLS 身份\n"
         "  aster-sync trust-show <trust.db>  打印身份、已钉扎设备与未完成邀请\n"
         "  aster-sync trust-invite <trust.db> <room-id> <peer-fingerprint> <pin> [now-ms]\n"
         "                                     创建一次性邀请（仅保存 PIN / PSK 哈希）\n"
@@ -106,11 +106,12 @@ void print_help() {
         "  aster-sync tls-identity <keystore-dir> <device-id> [alias]\n"
         "                                     加载或创建原生 keystore 中的 ECDSA P-256 身份\n"
         "  aster-sync lan-serve-tls <keystore-dir> <device-id> <alias> <bind-ip> <port> <out-dir>\n"
-        "                         [max-requests] [peer-pin|tofu]\n"
-        "                                     TLS 1.3 双向认证接收端（公钥固定，无明文回退）\n"
+        "                         [max-requests] [peer-pin|tofu] [trust.db]\n"
+        "                                     TLS 1.3 双向认证接收端（公钥固定，无明文回退；\n"
+        "                                     提供 trust.db 时持久化 TOFU pin 并执行撤销检查）\n"
         "  aster-sync lan-send-tls <keystore-dir> <device-id> <alias> <ip:port> <bundle.asterpack>\n"
-        "                         <out-dir> [break-after] [peer-pin|tofu]\n"
-        "                                     经 mTLS 执行完整同步；tofu 表示首次接触记录公钥\n"
+        "                         <out-dir> [break-after] [peer-pin|tofu] [trust.db]\n"
+        "                                     经 mTLS 执行完整同步；提供 trust.db 时持久化 TOFU pin\n"
         "  aster-sync lan-repack <out-dir> <out.asterpack>\n"
         "                                     接收端由清单 + CAS 块重组并校验 .asterpack\n"
         "  aster-sync bundle-create <file.docx> <out.asterpack>\n"
@@ -642,8 +643,18 @@ std::string make_request(std::string_view method, std::string_view target,
 /// ADR-017 客户端会话参数：非空时走平台原生 mTLS 后端，空表示 S3 明文骨架。
 struct TlsClient {
     aster::sync::platform::ITlsBackend* backend{nullptr};
+    aster::sync::TrustDatabase* trust_db{nullptr};
     aster::sync::TlsPeerPolicy policy;
     aster::sync::platform::TlsIdentity last_peer;
+    aster::sync::TlsVerdict verdict{aster::sync::TlsVerdict::HandshakeFailed};
+
+    void refresh_policy() {
+        if (trust_db != nullptr) {
+            policy.trusted_pins = trust_db->trusted_pins();
+            policy.revoked_pins = trust_db->revoked_pins();
+            policy.allow_first_contact = true;
+        }
+    }
 };
 
 /// 一次 REST 往返 = 一次本地链路连接；目标在 connect() 之前经出口策略判定。
@@ -682,8 +693,18 @@ std::optional<aster::sync::HttpResponse> lan_exchange(std::string_view target,
         }
         lan::Socket socket = lan::connect_local(dest, error);
         if (!socket.valid()) return std::nullopt;
+        tls->refresh_policy();
         auto channel = tls->backend->client_handshake(socket, tls->policy, &tls->last_peer, error);
         if (!channel) return std::nullopt;
+        tls->verdict = channel->verdict();
+        if (tls->trust_db != nullptr && tls->verdict == TlsVerdict::FirstContact) {
+            auto recorded = tls->trust_db->record_tofu_peer(tls->last_peer.fingerprint,
+                                                            tls->last_peer.public_key_hash, 0u);
+            if (!recorded) {
+                *error = "cannot persist TOFU peer: " + recorded.error().message;
+                return std::nullopt;
+            }
+        }
         if (!channel->write_all(request, error)) return std::nullopt;
         raw = channel->read_all(error);
         if (raw.empty()) return std::nullopt;
@@ -1172,9 +1193,11 @@ int tls_identity(int argc, char** argv) {
     return 0;
 }
 
+std::optional<aster::sync::TrustDatabase> load_trust_db(const char* path);
+
 int lan_serve_tls(int argc, char** argv) {
     // lan-serve-tls <keystore> <device-id> <alias> <bind-ip> <port> <out-dir>
-    //               [max-requests] [peer-pin|tofu]
+    //               [max-requests] [peer-pin|tofu] [trust.db]
     if (argc < 8) {
         print_help();
         return 2;
@@ -1197,6 +1220,17 @@ int lan_serve_tls(int argc, char** argv) {
         std::fprintf(stderr, "lan-serve-tls: %s\n", error.c_str());
         return 1;
     }
+    std::optional<aster::sync::TrustDatabase> db;
+    if (argc >= 11) {
+        db = load_trust_db(argv[10]);
+        if (!db) return 1;
+        auto bound = db->bind_tls_identity(identity.fingerprint, identity.public_key_hash,
+                                           identity.alias);
+        if (!bound) {
+            std::fprintf(stderr, "lan-serve-tls: %s\n", bound.error().message.c_str());
+            return 1;
+        }
+    }
     aster::sync::TlsPeerPolicy policy;
     if (argc >= 10 && std::strcmp(argv[9], "tofu") != 0) {
         policy.expected_pin = argv[9];
@@ -1207,12 +1241,12 @@ int lan_serve_tls(int argc, char** argv) {
                 identity.public_key_hash.c_str(), backend->backend_name().c_str());
     aster::sync::lan::LanSyncServer server{identity.alias, identity.public_key_hash, argv[7]};
     return server.serve_tls(argv[5], static_cast<std::uint16_t>(port), max_requests,
-                            backend.get(), policy);
+                            backend.get(), policy, db ? &*db : nullptr);
 }
 
 int lan_send_tls(int argc, char** argv) {
     // lan-send-tls <keystore> <device-id> <alias> <ip:port> <bundle> <out-dir>
-    //              [break-after] [peer-pin|tofu]
+    //              [break-after] [peer-pin|tofu] [trust.db]
     if (argc < 8) {
         print_help();
         return 2;
@@ -1224,8 +1258,20 @@ int lan_send_tls(int argc, char** argv) {
         std::fprintf(stderr, "lan-send-tls: %s\n", error.c_str());
         return 1;
     }
+    std::optional<aster::sync::TrustDatabase> db;
+    if (argc >= 11) {
+        db = load_trust_db(argv[10]);
+        if (!db) return 1;
+        auto bound = db->bind_tls_identity(identity.fingerprint, identity.public_key_hash,
+                                           identity.alias);
+        if (!bound) {
+            std::fprintf(stderr, "lan-send-tls: %s\n", bound.error().message.c_str());
+            return 1;
+        }
+    }
     TlsClient tls;
     tls.backend = backend.get();
+    tls.trust_db = db ? &*db : nullptr;
     const bool pinned = argc >= 10 && std::strcmp(argv[9], "tofu") != 0;
     if (pinned) {
         tls.policy.expected_pin = argv[9];
@@ -1238,6 +1284,11 @@ int lan_send_tls(int argc, char** argv) {
     if (rc == 0) {
         std::printf("  tls             : %s / %s, mutual auth TLS 1.3\n",
                     backend->backend_name().c_str(), backend->keystore_name().c_str());
+        if (db) {
+            std::printf("  trust.db        : %s (%zu trusted pins, %zu revoked)\n",
+                        db->path().c_str(), db->trusted_pins().size(),
+                        db->revoked_pins().size());
+        }
         if (pinned) {
             std::printf("  pin             : pinned peer SPKI matches %s\n",
                         tls.last_peer.public_key_hash.c_str());
@@ -1484,7 +1535,8 @@ std::optional<aster::sync::TrustDatabase> load_trust_db(const char* path) {
     return db;
 }
 
-int trust_init(const char* path, const char* alias, const char* device_id) {
+int trust_init(const char* path, const char* alias, const char* device_id,
+               const char* keystore_dir) {
     auto db = load_trust_db(path);
     if (!db) return 1;
     const std::string id = device_id != nullptr ? std::string{device_id}
@@ -1494,12 +1546,30 @@ int trust_init(const char* path, const char* alias, const char* device_id) {
         std::fprintf(stderr, "trust-init failed: %s\n", created.error().message.c_str());
         return 1;
     }
+    if (keystore_dir != nullptr) {
+        // ADR-017：将平台原生 TLS 身份的真实证书指纹与 SPKI 摘要写入 trust.db。
+        auto backend = aster::sync::platform::make_tls_backend(keystore_dir);
+        aster::sync::platform::TlsIdentity identity;
+        std::string error;
+        if (!backend->ensure_identity(id, alias, &identity, &error)) {
+            std::fprintf(stderr, "trust-init: TLS identity failed: %s\n", error.c_str());
+            return 1;
+        }
+        auto bound = db->bind_tls_identity(identity.fingerprint, identity.public_key_hash,
+                                           identity.alias);
+        if (!bound) {
+            std::fprintf(stderr, "trust-init: bind TLS identity failed: %s\n",
+                         bound.error().message.c_str());
+            return 1;
+        }
+        created = bound.value();
+    }
     std::printf("trust-init: PASS (%s)\n", path);
     std::printf("  deviceId    : %s\n", created.value().device_id.c_str());
     std::printf("  alias       : %s\n", created.value().alias.c_str());
+    std::printf("  keySource   : %s\n", created.value().key_source.c_str());
     std::printf("  fingerprint : %s\n", created.value().fingerprint.c_str());
-    std::printf("  keyHash     : %s (placeholder until Q9 cert decision)\n",
-                created.value().key_hash.c_str());
+    std::printf("  keyHash     : %s\n", created.value().key_hash.c_str());
     return 0;
 }
 
@@ -1510,6 +1580,7 @@ int trust_show(const char* path) {
     std::printf("trust-show (%s)\n", path);
     std::printf("  deviceId    : %s\n", id.device_id.c_str());
     std::printf("  alias       : %s\n", id.alias.c_str());
+    std::printf("  keySource   : %s\n", id.key_source.c_str());
     std::printf("  fingerprint : %s\n", id.fingerprint.c_str());
     std::printf("  keyHash     : %s\n", id.key_hash.c_str());
     std::size_t active = 0;
@@ -1630,7 +1701,8 @@ int main(int argc, char** argv) {
     if (cmd == "egress-check") return egress_check();
     if (cmd == "trust-check") return trust_check();
     if (cmd == "trust-init") {
-        return argc >= 4 ? trust_init(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr)
+        return argc >= 4 ? trust_init(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr,
+                                      argc >= 6 ? argv[5] : nullptr)
                          : (print_help(), 2);
     }
     if (cmd == "trust-show") {

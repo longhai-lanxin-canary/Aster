@@ -98,6 +98,9 @@ public:
     KeyCheck verify_key(std::string_view fingerprint,
                         std::string_view presented_key_hash) const noexcept;
 
+    /// 记录 TOFU 对端条目；已撤销或已钉扎不同公钥时拒绝，不覆盖历史信任。
+    bool trust_peer(TrustEntry entry);
+
     bool revoke(std::string_view fingerprint) noexcept;
     bool is_active(std::string_view fingerprint) const noexcept;
     std::optional<TrustEntry> entry(std::string_view fingerprint) const;
