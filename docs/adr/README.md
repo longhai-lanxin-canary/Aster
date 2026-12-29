@@ -40,7 +40,7 @@ Accepted decisions are not overturned casually; changing one requires a new ADR 
 | Q6 | Legacy format converter | Bundle LibreOffice / detect system install / drop | **Optional detection + guided install**, no bundling |
 | Q7 | Graphics context | QPainter / Skia / custom | **QPainter** (deep Qt UI integration, shared by PDF and screen) |
 | Q8 | Field evaluation timing | On open / on demand / before print | **On demand + forced refresh before print** (matches Word behaviour) |
-| Q9 | S1 certificate / keystore dependency for mTLS (blocks ADR-014/016 approval) | Vendored OpenSSL 3.x (Apache-2.0) / platform TLS + OS keystore per OS / in-tree minimal ECDSA P-256 + TLS 1.3 profile | **No decision yet — owner sign-off required**: affects the "all dependencies vendored" exit criterion ([dependencies.md](../dependencies.md)), ADR-010 licensing, the U1 "one mTLS profile" contract and CI's test-only in-memory keystore |
+| Q9 | S1 certificate / keystore dependency for mTLS (blocks ADR-014/016 approval) | Vendored OpenSSL 3.x (Apache-2.0) / platform TLS + OS keystore per OS / in-tree minimal ECDSA P-256 + TLS 1.3 profile | **No decision yet — owner sign-off required**: affects the "all dependencies vendored" exit criterion ([dependencies.md](../dependencies.md)), ADR-010 licensing, the U1 "one mTLS profile" contract and the current placeholder identity in `trust.db` |
 
 Full rationale in the [main plan](../architecture/aster-architecture-plan.md) *(Chinese archive)* and
 [tech-stack workload comparison](../decisions/tech-stack-workload-comparison.md) *(Chinese archive)*.

@@ -15,6 +15,7 @@
 #include <aster/sync/prefs_store.hpp>
 #include <aster/sync/session.hpp>
 #include <aster/sync/protocol.hpp>
+#include <aster/sync/trust_db.hpp>
 #include <aster/sync/version_vector.hpp>
 
 #include "lan_interface.hpp"
@@ -32,6 +33,7 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -66,6 +68,19 @@ void print_help() {
         "  aster-sync protocol-vector     输出确定性协议向量与 SHA-256（跨三平台 CI 比对）\n"
         "  aster-sync egress-check        校验出口策略：公网必须拒绝\n"
         "  aster-sync trust-check         TOFU / PIN / 双向确认 / 撤销 / 防重放自检\n"
+        "  aster-sync trust-init <trust.db> <alias> [device-id]\n"
+        "                                     创建本机身份并落盘（指纹 / 公钥摘要占位）\n"
+        "  aster-sync trust-show <trust.db>  打印身份、已钉扎设备与未完成邀请\n"
+        "  aster-sync trust-invite <trust.db> <room-id> <peer-fingerprint> <pin> [now-ms]\n"
+        "                                     创建一次性邀请（仅保存 PIN / PSK 哈希）\n"
+        "  aster-sync trust-pin <trust.db> <room-id> <pin> [now-ms]\n"
+        "                                     校验 PIN 并持久化尝试次数\n"
+        "  aster-sync trust-confirm <trust.db> <room-id> local|remote [now-ms]\n"
+        "                                     记录本地 / 远端确认\n"
+        "  aster-sync trust-activate <trust.db> <room-id> <pinned-key-hash> [now-ms]\n"
+        "                                     升级邀请为 Active 信任条目\n"
+        "  aster-sync trust-revoke <trust.db> <fingerprint>\n"
+        "                                     撤销已配对设备\n"
         "  aster-sync session-check       单会话块交换、token、断点续传自检\n"
         "  aster-sync http-check          REST 解析、路由与错误响应自检\n"
         "  aster-sync lan-check           LAN 承载门禁：公网目标拒绝、响应解析、无 DNS\n"
@@ -1286,6 +1301,160 @@ int lan_send(const char* target, const char* bundle_path, const char* out_dir,
     return 0;
 }
 
+std::string generate_device_id(std::string_view alias) {
+    std::random_device rd;
+    std::string seed;
+    for (int i = 0; i < 8; ++i) seed += std::to_string(rd());
+    seed.push_back('|');
+    seed.append(alias);
+    seed.push_back('|');
+    seed += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    return aster::base::sha256(
+               reinterpret_cast<const std::uint8_t*>(seed.data()), seed.size())
+        .hex()
+        .substr(0, 32);
+}
+
+std::optional<aster::sync::TrustDatabase> load_trust_db(const char* path) {
+    aster::sync::TrustDatabase db{path};
+    auto loaded = db.load();
+    if (!loaded) {
+        std::fprintf(stderr, "trust.db load failed: %s\n", loaded.error().message.c_str());
+        return std::nullopt;
+    }
+    return db;
+}
+
+int trust_init(const char* path, const char* alias, const char* device_id) {
+    auto db = load_trust_db(path);
+    if (!db) return 1;
+    const std::string id = device_id != nullptr ? std::string{device_id}
+                                                : generate_device_id(alias);
+    auto created = db->create_identity(id, alias);
+    if (!created) {
+        std::fprintf(stderr, "trust-init failed: %s\n", created.error().message.c_str());
+        return 1;
+    }
+    std::printf("trust-init: PASS (%s)\n", path);
+    std::printf("  deviceId    : %s\n", created.value().device_id.c_str());
+    std::printf("  alias       : %s\n", created.value().alias.c_str());
+    std::printf("  fingerprint : %s\n", created.value().fingerprint.c_str());
+    std::printf("  keyHash     : %s (placeholder until Q9 cert decision)\n",
+                created.value().key_hash.c_str());
+    return 0;
+}
+
+int trust_show(const char* path) {
+    auto db = load_trust_db(path);
+    if (!db) return 1;
+    const auto& id = db->identity();
+    std::printf("trust-show (%s)\n", path);
+    std::printf("  deviceId    : %s\n", id.device_id.c_str());
+    std::printf("  alias       : %s\n", id.alias.c_str());
+    std::printf("  fingerprint : %s\n", id.fingerprint.c_str());
+    std::printf("  keyHash     : %s\n", id.key_hash.c_str());
+    std::size_t active = 0;
+    std::size_t revoked = 0;
+    for (const auto& e : db->trusted_entries()) {
+        if (e.state == aster::sync::TrustState::Active) ++active; else ++revoked;
+        std::printf("  %-9s %s pair=%s key=%s scope=",
+                    aster::sync::trust_state_name(e.state).data(), e.fingerprint.c_str(),
+                    e.pair_id.c_str(), e.pinned_key_hash.substr(0, 16).c_str());
+        for (std::size_t i = 0; i < e.sync_scope.size(); ++i) {
+            std::printf("%s%s", i == 0 ? "" : ",", e.sync_scope[i].c_str());
+        }
+        std::printf("\n");
+    }
+    std::printf("  trusted     : %zu active, %zu revoked\n", active, revoked);
+    const auto invitations = db->pending_invitations();
+    std::printf("  invitations : %zu pending\n", invitations.size());
+    for (const auto& inv : invitations) {
+        std::printf("  room=%s peer=%s expiresAtMs=%llu localConfirmed=%d remoteConfirmed=%d pinPassed=%d attempts=%u\n",
+                    inv.room_id.c_str(), inv.peer_fingerprint.c_str(),
+                    static_cast<unsigned long long>(inv.expires_at_ms),
+                    inv.local_confirmed ? 1 : 0, inv.remote_confirmed ? 1 : 0,
+                    inv.pin_passed ? 1 : 0, inv.pin_attempts);
+    }
+    return 0;
+}
+
+int trust_invite(const char* path, const char* room, const char* peer_fp,
+                 const char* pin, std::int64_t now_ms) {
+    auto db = load_trust_db(path);
+    if (!db) return 1;
+    auto created = db->create_invitation(room, peer_fp, pin,
+                                         static_cast<std::uint64_t>(now_ms));
+    if (!created) {
+        std::fprintf(stderr, "trust-invite failed: %s\n", created.error().message.c_str());
+        return 1;
+    }
+    if (!created.value()) {
+        std::fprintf(stderr, "trust-invite: room already active or invalid arguments\n");
+        return 1;
+    }
+    std::printf("trust-invite: PASS (room=%s, peer=%s, ttlMs=%llu)\n", room, peer_fp,
+                static_cast<unsigned long long>(aster::sync::kInviteTtlMs));
+    std::printf("  pin         : %s (shown once; only its SHA-256 is stored)\n", pin);
+    return 0;
+}
+
+int trust_pin(const char* path, const char* room, const char* pin, std::int64_t now_ms) {
+    auto db = load_trust_db(path);
+    if (!db) return 1;
+    auto result = db->verify_pin(room, pin, static_cast<std::uint64_t>(now_ms));
+    if (!result) {
+        std::fprintf(stderr, "trust-pin failed: %s\n", result.error().message.c_str());
+        return 1;
+    }
+    std::printf("trust-pin: PASS (%s: %s)\n", room,
+                aster::sync::pin_result_name(result.value()).data());
+    return result.value() == aster::sync::PinResult::Ok ? 0 : 1;
+}
+
+int trust_confirm(const char* path, const char* room, bool local, std::int64_t now_ms) {
+    auto db = load_trust_db(path);
+    if (!db) return 1;
+    auto result = local ? db->confirm_local(room, static_cast<std::uint64_t>(now_ms))
+                        : db->confirm_remote(room, static_cast<std::uint64_t>(now_ms));
+    if (!result) {
+        std::fprintf(stderr, "trust-confirm failed: %s\n", result.error().message.c_str());
+        return 1;
+    }
+    if (!result.value()) {
+        std::fprintf(stderr, "trust-confirm: room unknown, expired or consumed\n");
+        return 1;
+    }
+    std::printf("trust-confirm: PASS (%s, %s)\n", room, local ? "local" : "remote");
+    return 0;
+}
+
+int trust_activate(const char* path, const char* room, const char* pinned_key_hash,
+                   std::int64_t now_ms) {
+    auto db = load_trust_db(path);
+    if (!db) return 1;
+    auto entry = db->activate(room, pinned_key_hash, static_cast<std::uint64_t>(now_ms));
+    if (!entry) {
+        std::fprintf(stderr, "trust-activate failed: %s\n", entry.error().message.c_str());
+        return 1;
+    }
+    std::printf("trust-activate: PASS (%s -> %s, state=active)\n", room,
+                entry.value().fingerprint.c_str());
+    std::printf("  pinnedKeyHash : %s\n", entry.value().pinned_key_hash.c_str());
+    return 0;
+}
+
+int trust_revoke(const char* path, const char* fingerprint) {
+    auto db = load_trust_db(path);
+    if (!db) return 1;
+    auto result = db->revoke(fingerprint);
+    if (!result) {
+        std::fprintf(stderr, "trust-revoke failed: %s\n", result.error().message.c_str());
+        return 1;
+    }
+    std::printf("trust-revoke: PASS (%s, state=revoked)\n", fingerprint);
+    return result.value() ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1301,6 +1470,40 @@ int main(int argc, char** argv) {
     }
     if (cmd == "egress-check") return egress_check();
     if (cmd == "trust-check") return trust_check();
+    if (cmd == "trust-init") {
+        return argc >= 4 ? trust_init(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr)
+                         : (print_help(), 2);
+    }
+    if (cmd == "trust-show") {
+        return argc >= 3 ? trust_show(argv[2]) : (print_help(), 2);
+    }
+    if (cmd == "trust-invite") {
+        return argc >= 6 ? trust_invite(argv[2], argv[3], argv[4], argv[5],
+                                        parse_now_or_clock(argc, argv, 6))
+                         : (print_help(), 2);
+    }
+    if (cmd == "trust-pin") {
+        return argc >= 5 ? trust_pin(argv[2], argv[3], argv[4],
+                                     parse_now_or_clock(argc, argv, 5))
+                         : (print_help(), 2);
+    }
+    if (cmd == "trust-confirm") {
+        if (argc < 5 || (std::string_view{argv[4]} != "local" &&
+                         std::string_view{argv[4]} != "remote")) {
+            print_help();
+            return 2;
+        }
+        return trust_confirm(argv[2], argv[3], std::string_view{argv[4]} == "local",
+                             parse_now_or_clock(argc, argv, 5));
+    }
+    if (cmd == "trust-activate") {
+        return argc >= 5 ? trust_activate(argv[2], argv[3], argv[4],
+                                          parse_now_or_clock(argc, argv, 5))
+                         : (print_help(), 2);
+    }
+    if (cmd == "trust-revoke") {
+        return argc >= 4 ? trust_revoke(argv[2], argv[3]) : (print_help(), 2);
+    }
     if (cmd == "session-check") return session_check();
     if (cmd == "http-check") return http_check();
     if (cmd == "lan-check") return lan_check();

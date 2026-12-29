@@ -62,12 +62,13 @@ inline constexpr std::string_view pin_result_name(PinResult r) noexcept {
 
 enum class KeyCheck { Match, FirstContact, Mismatch, Revoked };
 
-/// 一次性邀请：短 TTL、双方确认、原子消费；pending 掉线不得自动升级
+/// 一次性邀请：短 TTL、双方确认、原子消费；pending 掉线不得自动升级。
+/// 只保存 PIN / PSK 的 SHA-256 摘要（可安全持久化），绝不保存明文口令。
 struct Invitation {
     std::string room_id;
-    std::string psk;
+    std::string psk_hash;
     std::string peer_fingerprint;
-    std::string pin;
+    std::string pin_hash;
     std::uint64_t expires_at_ms{0};
     bool local_confirmed{false};
     bool remote_confirmed{false};
@@ -103,6 +104,11 @@ public:
 
     /// true = 首次见到该 nonce；false = 重放（LocalSend nonce LRU 模型）
     bool consume_nonce(std::string_view nonce) noexcept;
+
+    /// 状态导出 / 恢复（供 trust.db 持久化；nonce LRU 是易失的，不导出）
+    std::vector<Invitation> invitations() const;
+    std::vector<TrustEntry> trusted_entries() const;
+    bool restore(std::vector<Invitation> invitations, std::vector<TrustEntry> trusted);
 
     std::size_t invitation_count() const noexcept { return invitations_.size(); }
     std::size_t trusted_count() const noexcept;

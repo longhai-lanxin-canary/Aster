@@ -1,8 +1,23 @@
 #include <aster/sync/identity.hpp>
 
+#include <aster/base/sha256.hpp>
+
 #include <utility>
 
 namespace aster::sync {
+namespace {
+
+std::string secret_hash(std::string_view domain, std::string_view room_id,
+                        std::string_view secret) {
+    std::string seed{domain};
+    seed.push_back('|');
+    seed.append(room_id);
+    seed.push_back('|');
+    seed.append(secret);
+    return base::sha256(reinterpret_cast<const std::uint8_t*>(seed.data()), seed.size()).hex();
+}
+
+} // namespace
 
 bool TrustStore::expired(const Invitation& inv, std::uint64_t now_ms) const noexcept {
     return now_ms >= inv.expires_at_ms;
@@ -19,13 +34,13 @@ Invitation* TrustStore::find_invitation(std::string_view room_id, std::uint64_t 
 bool TrustStore::create_invitation(std::string room_id, std::string psk,
                                    std::string peer_fingerprint, std::string pin,
                                    std::uint64_t now_ms) {
-    if (room_id.empty() || psk.empty() || peer_fingerprint.empty()) return false;
+    if (room_id.empty() || psk.empty() || peer_fingerprint.empty() || pin.empty()) return false;
     if (invitations_.contains(room_id)) return false;
     Invitation inv;
-    inv.room_id = std::move(room_id);
-    inv.psk = std::move(psk);
+    inv.room_id = room_id;
+    inv.psk_hash = secret_hash("aster-psk", room_id, psk);
     inv.peer_fingerprint = std::move(peer_fingerprint);
-    inv.pin = std::move(pin);
+    inv.pin_hash = secret_hash("aster-pin", room_id, pin);
     inv.expires_at_ms = now_ms + kInviteTtlMs;
     invitations_.emplace(inv.room_id, std::move(inv));
     return true;
@@ -40,7 +55,7 @@ PinResult TrustStore::verify_pin(std::string_view room_id, std::string_view pin,
     if (expired(inv, now_ms)) return PinResult::Expired;
     if (inv.pin_attempts >= kPinMaxAttempts) return PinResult::TooManyAttempts;
     ++inv.pin_attempts;
-    if (pin != inv.pin) return PinResult::WrongPin;
+    if (secret_hash("aster-pin", room_id, pin) != inv.pin_hash) return PinResult::WrongPin;
     inv.pin_passed = true;
     return PinResult::Ok;
 }
@@ -115,6 +130,48 @@ bool TrustStore::consume_nonce(std::string_view nonce) noexcept {
         nonce_set_.erase(nonce_order_.front());
         nonce_order_.pop_front();
     }
+    return true;
+}
+
+std::vector<Invitation> TrustStore::invitations() const {
+    std::vector<Invitation> out;
+    out.reserve(invitations_.size());
+    for (const auto& [key, value] : invitations_) {
+        (void)key;
+        out.push_back(value);
+    }
+    return out;
+}
+
+std::vector<TrustEntry> TrustStore::trusted_entries() const {
+    std::vector<TrustEntry> out;
+    out.reserve(trusted_.size());
+    for (const auto& [key, value] : trusted_) {
+        (void)key;
+        out.push_back(value);
+    }
+    return out;
+}
+
+bool TrustStore::restore(std::vector<Invitation> invitations,
+                         std::vector<TrustEntry> trusted) {
+    std::map<std::string, Invitation, std::less<>> new_invitations;
+    for (auto& inv : invitations) {
+        if (inv.room_id.empty() || inv.peer_fingerprint.empty() || inv.pin_hash.size() != 64u) {
+            return false;
+        }
+        new_invitations.emplace(inv.room_id, std::move(inv));
+    }
+    std::map<std::string, TrustEntry, std::less<>> new_trusted;
+    for (auto& entry : trusted) {
+        if (entry.fingerprint.empty() || entry.pinned_key_hash.size() != 64u ||
+            (entry.state != TrustState::Active && entry.state != TrustState::Revoked)) {
+            return false;
+        }
+        new_trusted.emplace(entry.fingerprint, std::move(entry));
+    }
+    invitations_ = std::move(new_invitations);
+    trusted_ = std::move(new_trusted);
     return true;
 }
 

@@ -79,5 +79,14 @@ snapshots the previous state; snapshots older than 30 days are pruned, and
 `rollback(at_ms, now_ms)` restores the newest snapshot at or before `at_ms` using fresh
 `(now_ms, device_id)` clocks so the rollback wins subsequent merges.
 
+✅ **Persistent trust ledger landed** (`src/sync/trust_db.*`, zero sockets): `trust.db` stores the local
+device identity, TOFU-pinned peers, revocations and unfinished invitations in deterministic JSON with
+atomic replace, so pairing state survives restarts and the routerless hotspot wait. Invitations store
+only SHA-256 hashes of PIN and PSK (never plaintext); `TrustStore::verify_pin` compares hashes and
+persists attempt counts, while the nonce LRU stays volatile across restarts. CLI:
+`trust-init` / `trust-show` / `trust-invite` / `trust-pin` / `trust-confirm` / `trust-activate` /
+`trust-revoke`, with a mutual two-device pairing self-check in CI. Fingerprints / key hashes are
+deterministic placeholder commitments until Q9 selects the certificate / keystore strategy.
+
 ⬜ Pending: real ECDSA certificate generation and OS keystore integration, actual mutual TLS,
 Bluetooth OOB handshake over RFCOMM, device PIN UI, and six-pair hardware verification.

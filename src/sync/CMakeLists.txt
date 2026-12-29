@@ -12,6 +12,7 @@ add_library(aster_sync_core STATIC
     src/prefs_db.cpp
     src/prefs_store.cpp
     src/protocol.cpp
+    src/trust_db.cpp
     src/session.cpp
     src/version_vector.cpp)
 

@@ -156,6 +156,40 @@ jobs:
             echo "multicast loopback unavailable on this runner; skipped (six-pair hardware matrix still open)"
           fi
 
+      - name: "信任台账与配对持久化自检 (S1 / S4: trust.db / PIN 哈希 / TOFU)"
+        if: runner.os == 'Linux'
+        run: |
+          S=./build/tools/astersync/aster-sync
+          rm -rf /tmp/aster-trust && mkdir -p /tmp/aster-trust
+          P=/tmp/aster-trust
+          $S trust-init $P/a.db "Device A" device-A
+          $S trust-init $P/b.db "Device B" device-B
+          A_FP=$(python3 -c "import json;print(json.load(open('$P/a.db'))['device']['fingerprint'])")
+          A_KEY=$(python3 -c "import json;print(json.load(open('$P/a.db'))['device']['keyHash'])")
+          B_FP=$(python3 -c "import json;print(json.load(open('$P/b.db'))['device']['fingerprint'])")
+          B_KEY=$(python3 -c "import json;print(json.load(open('$P/b.db'))['device']['keyHash'])")
+          $S trust-invite $P/a.db room1 "$B_FP" 123456 1000
+          $S trust-pin $P/a.db room1 123456 1100
+          $S trust-confirm $P/a.db room1 local 1150
+          $S trust-confirm $P/a.db room1 remote 1200
+          $S trust-activate $P/a.db room1 "$B_KEY" 1250
+          $S trust-invite $P/b.db room1 "$A_FP" 123456 1000
+          $S trust-pin $P/b.db room1 123456 1100
+          $S trust-confirm $P/b.db room1 local 1150
+          $S trust-confirm $P/b.db room1 remote 1200
+          $S trust-activate $P/b.db room1 "$A_KEY" 1250
+          $S trust-show $P/a.db
+          python3 -c "
+          import json,pathlib
+          a=json.loads(pathlib.Path('$P/a.db').read_text()); b=json.loads(pathlib.Path('$P/b.db').read_text())
+          assert a['schema']==1 and b['schema']==1
+          assert len(a['trusted'])==1 and a['trusted'][0]['state']=='active'
+          assert a['trusted'][0]['fingerprint']==b['device']['fingerprint']
+          assert b['trusted'][0]['fingerprint']==a['device']['fingerprint']
+          assert '123456' not in pathlib.Path('$P/a.db').read_text()
+          print('trust pairing: persistent identity + mutual TOFU pin + hashed PIN ok')
+          "
+
       - name: 接收端同步库自检 (版本向量 / 冲突副本 / 墓碑 / 原子入库)
         if: runner.os == 'Linux'
         run: |
