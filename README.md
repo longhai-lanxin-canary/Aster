@@ -34,7 +34,8 @@ Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shel
 > a **persistent device identity + trust ledger** (`trust.db`: hashed PIN invitations, TOFU pinning,
 > revocation, pairing state surviving a restart), and a LocalSend-style `lan-guide` hotspot flow;
 > the document core still has **zero network symbols**.
-> Certificates / mTLS and Bluetooth OOB are still pending; see
+> Certificates / mTLS and Bluetooth OOB are still pending; Q9 was decided in favour of
+> platform-native TLS + OS keystores ([ADR-017](docs/adr/ADR-017-platform-native-tls-and-keystore.md)); see
 > [Offline P2P Sync Architecture](docs/architecture/offline-p2p-sync-design.md) and
 > [LAN Transport Bearer notes](docs/architecture/lan-transport-skeleton.md).
 > The roadmap is **exit-criteria driven**, with no calendar deadlines; see [docs/roadmap.md](docs/roadmap.md).

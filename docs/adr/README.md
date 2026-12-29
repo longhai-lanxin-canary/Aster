@@ -23,6 +23,7 @@ Accepted decisions are not overturned casually; changing one requires a new ADR 
 | ADR-014 | LocalSend-style LAN mTLS protocol baseline + Bluetooth OOB bootstrap (Wi-Fi Direct optional) | Proposed | [ADR-014](ADR-014-local-transport-ladder.md) |
 | ADR-015 | Content-addressed, fidelity-preserving document sync | Proposed | [ADR-015](ADR-015-content-addressed-sync.md) |
 | ADR-016 | Device pairing, identity, and preference conflict resolution | Proposed | [ADR-016](ADR-016-pairing-and-conflicts.md) |
+| ADR-017 | Platform-native TLS and OS keystore for the SYNC process (closes Q9, amends ADR-014 U1) | Accepted | [ADR-017](ADR-017-platform-native-tls-and-keystore.md) |
 
 ## Design Documents
 

@@ -15,10 +15,10 @@ Platform API facts reinforce this choice: macOS exposes **no third-party Wi-Fi D
 
 **Adopt a LocalSend-style LAN REST/mTLS protocol as the unified data baseline; retain Bluetooth Classic RFCOMM strictly as an out-of-band bootstrap / small-preference channel.**
 
-1. **Unified data baseline (all three platforms, identical)**: LAN UDP multicast discovery + subnet-scan + manual IP fallback; `POST /api/aster/v1/register`, `prepare-sync`, `chunk`, `cancel`; **mutual TLS** with per-device ECDSA self-signed certificate and certificate public-key pinning (TOFU); optional PIN; single active session (409); nonce LRU; SHA-256 per chunk. All document CAS chunks and preferences travel over this path.
+1. **Unified data baseline (all three platforms, identical)**: LAN UDP multicast discovery + subnet-scan + manual IP fallback; `POST /api/aster/v1/register`, `prepare-sync`, `chunk`, `cancel`; **mutual TLS** with per-device ECDSA self-signed certificate and certificate public-key pinning (TOFU); optional PIN; single active session (409); nonce LRU; SHA-256 per chunk. All document CAS chunks and preferences travel over this path. *Amended by [ADR-017](ADR-017-platform-native-tls-and-keystore.md): mTLS is implemented via platform-native TLS and OS keystores under one shared contract and conformance suite.*
 2. **Bluetooth Classic RFCOMM (all three platforms, identical)**: out-of-band certificate fingerprint exchange with 6-digit numeric comparison (closes LocalSend's first-contact TOFU gap), optional PIN bootstrap, small preference sync when no LAN exists, and routerless hotspot guidance. **No document bulk transfer over Bluetooth**, given the ~100× throughput gap.
 3. **Routerless direct sync**: one identical hotspot guide on all three OSes (Windows Mobile Hotspot / macOS Internet Sharing / Linux `nmcli dev wifi hotspot` / phone hotspot). The LAN protocol is agnostic to the LAN's origin.
-4. **Uniformity contract**: U1 one wire protocol, U2 one UI flow, U3 no platform-exclusive API in the baseline, U4 all six platform pairs (Win↔Win, Win↔macOS, Win↔Linux, mac↔mac, mac↔Linux, Linux↔Linux) pass the same S0–S5 exit criteria.
+4. **Uniformity contract**: U1 one wire protocol and one application-level mTLS contract (implemented by three platform backends per ADR-017, verified by one conformance suite), U2 one UI flow, U3 no platform-exclusive API in the baseline, U4 all six platform pairs (Win↔Win, Win↔macOS, Win↔Linux, mac↔mac, mac↔Linux, Linux↔Linux) pass the same S0–S5 exit criteria.
 5. **Deliberate deviations from LocalSend**: **no plaintext HTTP fallback** (LocalSend's browser-link mode is unnecessary here and would weaken the offline/security guarantee); bind only whitelisted link-local/LAN interfaces (avoid VPN/Docker bridge exposure); verify OPC fidelity gates on the receiver before promoting any file; CAS chunk-level delta instead of whole-file upload.
 6. **Wi-Fi Direct is an optional post-baseline accelerator (S6)** behind `ILinkTransport`, using the identical protocol and UI, with transparent fallback to LAN, excluded from the unified release gate.
 
@@ -62,7 +62,7 @@ Platform API facts reinforce this choice: macOS exposes **no third-party Wi-Fi D
   `224.0.0.167:53317` (TTL=1, whitelisted interface only, `ASTER/1` magic + existing `DeviceInfo`
   DTO, size/version validation, no persistent background listener). CI verifies loopback receipt
   where the runner allows multicast; the six-pair hardware matrix remains open.
-- ⬜ Open: real ECDSA certificates + OS keystores, mutual TLS pinning,
+- ⬜ Open: real ECDSA certificates + OS keystores and mutual TLS pinning per the owner-approved **platform-native TLS + OS keystore** decision in ADR-017,
   Bluetooth Classic RFCOMM OOB, the six-pair hardware matrix.
   There is still no plaintext fallback path from mTLS: the current TCP bearer is a
   transport skeleton and carries no certificate authentication yet.

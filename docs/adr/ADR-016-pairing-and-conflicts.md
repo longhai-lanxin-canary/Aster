@@ -88,5 +88,7 @@ persists attempt counts, while the nonce LRU stays volatile across restarts. CLI
 `trust-revoke`, with a mutual two-device pairing self-check in CI. Fingerprints / key hashes are
 deterministic placeholder commitments until Q9 selects the certificate / keystore strategy.
 
-⬜ Pending: real ECDSA certificate generation and OS keystore integration, actual mutual TLS,
+⬜ Pending: real ECDSA certificate generation and OS keystore integration (per owner-approved
+[ADR-017](ADR-017-platform-native-tls-and-keystore.md): Schannel/CNG on Windows,
+Security.framework/Keychain on macOS, system OpenSSL + libsecret on Linux), actual mutual TLS,
 Bluetooth OOB handshake over RFCOMM, device PIN UI, and six-pair hardware verification.
