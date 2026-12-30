@@ -43,7 +43,7 @@ bool parse_bdaddr(std::string_view text, std::array<std::uint8_t, 6u>* out) {
     std::array<std::uint8_t, 6u> bytes{};
     for (std::size_t i = 0; i < 6u; ++i) {
         const std::size_t pos = i * 3u;
-        if (text[pos + 2u] != ':') return false;
+        if (i + 1u < 6u && text[pos + 2u] != ':') return false;
         int value = 0;
         for (std::size_t n = 0; n < 2u; ++n) {
             const char c = text[pos + n];

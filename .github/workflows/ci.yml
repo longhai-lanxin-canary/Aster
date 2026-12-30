@@ -382,7 +382,7 @@ jobs:
             echo "RFCOMM connect must fail closed without a reachable peer"; exit 1
           fi
           cat /tmp/aster-oob/rfcomm.log
-          grep -q "bt-oob:" /tmp/aster-oob/rfcomm.log
+          grep -qE "RFCOMM connect failed|Bluetooth RFCOMM socket unavailable" /tmp/aster-oob/rfcomm.log
           ! grep -q "bt-oob: PASS" /tmp/aster-oob/rfcomm.log
           echo "ADR-014: Bluetooth OOB 6-digit binding, tamper rejection and fail-closed RFCOMM verified"
 
