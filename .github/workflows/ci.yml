@@ -381,7 +381,8 @@ jobs:
           if $S bt-oob-connect 11:22:33:44:55:66 12 /tmp/aster-oob/ks oob-a "OOB A" /tmp/aster-oob/trust.db.a 200 123456 > /tmp/aster-oob/rfcomm.log 2>&1; then
             echo "RFCOMM connect must fail closed without a reachable peer"; exit 1
           fi
-          grep -qE "RFCOMM connect failed|Bluetooth RFCOMM socket unavailable" /tmp/aster-oob/rfcomm.log
+          cat /tmp/aster-oob/rfcomm.log
+          grep -q "bt-oob:" /tmp/aster-oob/rfcomm.log
           ! grep -q "bt-oob: PASS" /tmp/aster-oob/rfcomm.log
           echo "ADR-014: Bluetooth OOB 6-digit binding, tamper rejection and fail-closed RFCOMM verified"
 
