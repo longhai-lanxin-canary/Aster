@@ -22,6 +22,7 @@ add_executable(aster_unit_tests
     unit/interface_policy_test.cpp
     unit/tls_policy_test.cpp
     unit/tls_trust_test.cpp
+    unit/oob_pairing_test.cpp
     unit/multicast_test.cpp
     unit/layout_test.cpp
     unit/formula_test.cpp

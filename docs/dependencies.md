@@ -50,6 +50,7 @@ TLS symbol.
 | Windows | Schannel + CNG / DPAPI | TLS 1.3 mutual auth, persisted ECDSA P-256 key | CNG persisted key / Current User certificate store | Pending; backend fails closed |
 | macOS | Security.framework `SSLContext` + Keychain Services | TLS 1.3 mutual auth, `SecIdentityRef` | Keychain | Pending; backend fails closed |
 
-The S3 LAN bearer and the ADR-017 TLS bearer use only OS socket APIs (POSIX sockets / Winsock2) and
-the platform TLS library inside the separate `aster-sync` process; they introduce no vendored
-third-party dependency and no symbol in any CORE target.
+The S3 LAN bearer, the ADR-017 TLS bearer and the ADR-014 Bluetooth Classic RFCOMM OOB adapter
+use only OS socket APIs (POSIX sockets / Winsock2, Linux `AF_BLUETOOTH` / `BTPROTO_RFCOMM`) and the
+platform TLS library inside the separate `aster-sync` process; they introduce no vendored
+third-party dependency, no bluez development headers and no symbol in any CORE target.

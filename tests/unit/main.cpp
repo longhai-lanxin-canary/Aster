@@ -26,6 +26,7 @@ void register_multicast_tests();
 void register_interface_policy_tests();
 void register_tls_policy_tests();
 void register_tls_trust_tests();
+void register_oob_pairing_tests();
 
 int main() {
     ASTER_CASE("base: Result / MemoryStorage / bytes_equal", test_base);
@@ -53,6 +54,7 @@ int main() {
     register_interface_policy_tests();
     register_tls_policy_tests();
     register_tls_trust_tests();
+    register_oob_pairing_tests();
     register_multicast_tests();
     return ::aster::test::summary();
 }

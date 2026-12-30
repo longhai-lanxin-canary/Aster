@@ -133,12 +133,26 @@ pins on both sides, drives the trusted/revoked pin sets for subsequent handshake
 identity drift, unknown keys and revoked keys. Windows
 (Schannel/CNG) and macOS (Security.framework/Keychain) backends are still pending and fail closed.
 
+## Bluetooth Classic RFCOMM OOB (ADR-014)
+
+`oob_pairing` (CORE) implements the two-phase OOB contract: first exchange real ECDSA identity
+offers (`deviceId`, `alias`, certificate fingerprint, SPKI SHA-256 pin, 128-bit nonce), then exchange
+the 6-digit code derived symmetrically from both SPKI pins and the nonce. The code is compared in
+constant time; offer/confirm phase confusion, nonce mismatch, same-identity copies, malformed frames
+and tampered codes are rejected. `bluetooth_oob_linux` carries these frames over BlueZ Classic
+RFCOMM (`AF_BLUETOOTH` / `BTPROTO_RFCOMM`, channel 12 by default, no bluez dev headers required);
+Windows and macOS stubs fail closed. `oob-contract` publishes the deterministic contract vector
+pinned by digest in CI, `bt-oob-info` prints the active backend, `oob-check` runs the full mutual
+exchange and `trust.db` persistence loop over a concurrent in-memory duplex without hardware, and
+`bt-oob-serve` / `bt-oob-connect` persist the peer SPKI pin into `trust.db` only after the 6-digit
+comparison succeeds. No document bulk bytes travel over Bluetooth.
+
 ## Still open
 
 1. S1 Windows Schannel/CNG and macOS Security.framework/Keychain backends, `libsecret` wiring, and
    the six-pair hardware matrix for the native mTLS bearer (Linux is landed and CI-verified).
-2. UDP multicast announcements on `224.0.0.167:53317` and Bluetooth Classic RFCOMM OOB on real
-   hardware.
+2. Windows / macOS Bluetooth Classic RFCOMM adapters and real-hardware acceptance of UDP multicast
+   announcements on `224.0.0.167:53317` and Bluetooth OOB.
 3. ✅ **Done later in S3**: manifest transfer, idempotent chunk resume and the
    `lan-repack` → `bundle-apply` → `docx-import` → `library-apply` fidelity closed loop (see above).
 4. ✅ **Done in S4**: interface whitelist (VPN / container-bridge / public excluded, enforced on

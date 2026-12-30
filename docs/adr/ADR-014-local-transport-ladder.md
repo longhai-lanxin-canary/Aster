@@ -2,6 +2,15 @@
 
 - **Status**: Proposed (revised 2026-12-27 after LocalSend Protocol v2.2 study; enforces cross-platform uniformity)
 - **Date**: 2026-12-27
+- **Implementation status (Linux landed)**: the CORE-safe `aster::sync::oob_pairing` state machine
+  implements the two-phase RFCOMM OOB contract (offer of real ECDSA SPKI pins + confirm of the
+  6-digit code derived symmetrically from both pins and a 128-bit session nonce), constant-time
+  comparison, malformed/nonce-mismatch/same-identity rejection, and a deterministic
+  `oob-conformance-vector` pinned by SHA-256 in CI. `bluetooth_oob_linux.cpp` implements the BlueZ
+  Classic RFCOMM adapter directly over `AF_BLUETOOTH` / `BTPROTO_RFCOMM` (no bluez dev headers),
+  while Windows and macOS backends fail closed. `oob-check` verifies the full mutual 6-digit
+  binding and `trust.db` persistence without Bluetooth hardware; real RFCOMM hardware acceptance
+  remains in the six-pair matrix.
 
 ## Context
 
@@ -16,7 +25,7 @@ Platform API facts reinforce this choice: macOS exposes **no third-party Wi-Fi D
 **Adopt a LocalSend-style LAN REST/mTLS protocol as the unified data baseline; retain Bluetooth Classic RFCOMM strictly as an out-of-band bootstrap / small-preference channel.**
 
 1. **Unified data baseline (all three platforms, identical)**: LAN UDP multicast discovery + subnet-scan + manual IP fallback; `POST /api/aster/v1/register`, `prepare-sync`, `chunk`, `cancel`; **mutual TLS** with per-device ECDSA self-signed certificate and certificate public-key pinning (TOFU); optional PIN; single active session (409); nonce LRU; SHA-256 per chunk. All document CAS chunks and preferences travel over this path. *Amended by [ADR-017](ADR-017-platform-native-tls-and-keystore.md): mTLS is implemented via platform-native TLS and OS keystores under one shared contract and conformance suite.*
-2. **Bluetooth Classic RFCOMM (all three platforms, identical)**: out-of-band certificate fingerprint exchange with 6-digit numeric comparison (closes LocalSend's first-contact TOFU gap), optional PIN bootstrap, small preference sync when no LAN exists, and routerless hotspot guidance. **No document bulk transfer over Bluetooth**, given the ~100× throughput gap.
+2. **Bluetooth Classic RFCOMM (all three platforms, identical)**: out-of-band certificate fingerprint exchange with 6-digit numeric comparison (closes LocalSend's first-contact TOFU gap), optional PIN bootstrap, small preference sync when no LAN exists, and routerless hotspot guidance. **No document bulk transfer over Bluetooth**, given the ~100× throughput gap. *Landed on Linux: `oob_pairing` (CORE) + `bluetooth_oob_linux` (SYNC), two-phase offer/confirm with SPKI-bound 6-digit codes; Windows/macOS RFCOMM adapters fail closed pending hardware validation.*
 3. **Routerless direct sync**: one identical hotspot guide on all three OSes (Windows Mobile Hotspot / macOS Internet Sharing / Linux `nmcli dev wifi hotspot` / phone hotspot). The LAN protocol is agnostic to the LAN's origin.
 4. **Uniformity contract**: U1 one wire protocol and one application-level mTLS contract (implemented by three platform backends per ADR-017, verified by one conformance suite), U2 one UI flow, U3 no platform-exclusive API in the baseline, U4 all six platform pairs (Win↔Win, Win↔macOS, Win↔Linux, mac↔mac, mac↔Linux, Linux↔Linux) pass the same S0–S5 exit criteria.
 5. **Deliberate deviations from LocalSend**: **no plaintext HTTP fallback** (LocalSend's browser-link mode is unnecessary here and would weaken the offline/security guarantee); bind only whitelisted link-local/LAN interfaces (avoid VPN/Docker bridge exposure); verify OPC fidelity gates on the receiver before promoting any file; CAS chunk-level delta instead of whole-file upload.

@@ -9,6 +9,7 @@ add_library(aster_sync_core STATIC
     src/json.cpp
     src/library_sync.cpp
     src/multicast.cpp
+    src/oob_pairing.cpp
     src/prefs_db.cpp
     src/prefs_store.cpp
     src/protocol.cpp

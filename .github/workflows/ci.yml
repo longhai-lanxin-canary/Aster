@@ -351,6 +351,39 @@ jobs:
           grep -q "handshake rejected (TLS peer rejected: revoked)" $T/srv4.log
           echo "ADR-017: real SPKI identity, persistent TOFU, identity-drift protection and revocation verified"
 
+      - name: 蓝牙 OOB 6 位数字比对自检 (ADR-014 / 契约向量 / 双向 trust.db / 篡改拒绝)
+        if: runner.os == 'Linux'
+        run: |
+          S=./build/tools/astersync/aster-sync
+          $S oob-contract > /tmp/aster-oob-contract.txt
+          python3 -c "
+          import hashlib,pathlib
+          lines=pathlib.Path('/tmp/aster-oob-contract.txt').read_text().strip().splitlines()
+          assert len(lines)==2 and hashlib.sha256(lines[0].encode()).hexdigest()==lines[1]
+          assert lines[1]=='b5ad3aec21b641f7cbf2e3763b0b1673dc81ba558958b59aa3cb34501d3e9023', lines[1]
+          print('oob conformance vector: deterministic, digest ok')
+          "
+          $S bt-oob-info | grep -q "backend=bluez-rfcomm channel=12 magic=ASTER-OOB1 digits=6"
+          rm -rf /tmp/aster-oob && mkdir -p /tmp/aster-oob
+          $S oob-check /tmp/aster-oob/ks /tmp/aster-oob/trust.db | tee /tmp/aster-oob/check.log
+          grep -q "oob-check: PASS" /tmp/aster-oob/check.log
+          python3 -c "
+          import json,pathlib
+          a=json.loads(pathlib.Path('/tmp/aster-oob/trust.db.a').read_text())
+          b=json.loads(pathlib.Path('/tmp/aster-oob/trust.db.b').read_text())
+          assert a['device']['keySource']=='tls-spki' and b['device']['keySource']=='tls-spki'
+          pin_a=a['device']['keyHash']; pin_b=b['device']['keyHash']
+          assert a['trusted'][0]['pinnedKeyHash']==pin_b
+          assert b['trusted'][0]['pinnedKeyHash']==pin_a
+          print('bluetooth OOB: real SPKI pins bound on both trust.db files')
+          "
+          # 无蓝牙适配器时 RFCOMM 后端必须明确失败，不得降级到明文或伪造成功
+          if $S bt-oob-connect 11:22:33:44:55:66 12 /tmp/aster-oob/ks oob-a "OOB A" /tmp/aster-oob/trust.db.a 200 123456 > /tmp/aster-oob/rfcomm.log 2>&1; then
+            echo "RFCOMM connect must fail closed without a reachable peer"; exit 1
+          fi
+          grep -q "RFCOMM connect failed" /tmp/aster-oob/rfcomm.log
+          echo "ADR-014: Bluetooth OOB 6-digit binding, tamper rejection and fail-closed RFCOMM verified"
+
       - name: 接收端同步库自检 (版本向量 / 冲突副本 / 墓碑 / 原子入库)
         if: runner.os == 'Linux'
         run: |

@@ -15,6 +15,7 @@
 #include <aster/sync/prefs_store.hpp>
 #include <aster/sync/session.hpp>
 #include <aster/sync/protocol.hpp>
+#include <aster/sync/oob_pairing.hpp>
 #include <aster/sync/tls_policy.hpp>
 #include <aster/sync/trust_db.hpp>
 #include <aster/sync/version_vector.hpp>
@@ -23,9 +24,14 @@
 #include "lan_link.hpp"
 #include "lan_server.hpp"
 #include "lan_socket.hpp"
+#include "bluetooth_oob.hpp"
 #include "platform_tls.hpp"
 
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -43,7 +49,7 @@
 
 namespace {
 
-constexpr std::string_view kVersion = "0.1.0-s4.2";
+constexpr std::string_view kVersion = "0.1.0-s4.4";
 
 bool read_file(const char* path, aster::base::ByteBuffer& out) {
     std::ifstream in{path, std::ios::binary};
@@ -112,6 +118,17 @@ void print_help() {
         "  aster-sync lan-send-tls <keystore-dir> <device-id> <alias> <ip:port> <bundle.asterpack>\n"
         "                         <out-dir> [break-after] [peer-pin|tofu] [trust.db]\n"
         "                                     经 mTLS 执行完整同步；提供 trust.db 时持久化 TOFU pin\n"
+        "  aster-sync oob-contract        打印 ADR-014 蓝牙 OOB 6 位比对契约向量（JSON + SHA-256）\n"
+        "  aster-sync bt-oob-info         打印当前平台蓝牙 RFCOMM 后端与默认 channel\n"
+        "  aster-sync oob-check <keystore-dir> <trust.db>\n"
+        "                                     无硬件内存回路自检：真实 TLS 身份 → 6 位数字比对\n"
+        "                                     → 双向信任落盘 → 篡改数字码拒绝\n"
+        "  aster-sync bt-oob-serve <bdaddr|any> <channel> <keystore-dir> <device-id> <alias>\n"
+        "                         <trust.db> <timeout-ms> <confirm-code>\n"
+        "  aster-sync bt-oob-connect <bdaddr> <channel> <keystore-dir> <device-id> <alias>\n"
+        "                           <trust.db> <timeout-ms> <confirm-code>\n"
+        "                                     Bluetooth Classic RFCOMM OOB 引导（仅交换证书\n"
+        "                                     SPKI 与 6 位比对码；不传文档 bulk 数据）\n"
         "  aster-sync lan-repack <out-dir> <out.asterpack>\n"
         "                                     接收端由清单 + CAS 块重组并校验 .asterpack\n"
         "  aster-sync bundle-create <file.docx> <out.asterpack>\n"
@@ -1535,6 +1552,262 @@ std::optional<aster::sync::TrustDatabase> load_trust_db(const char* path) {
     return db;
 }
 
+std::uint64_t now_steady_ms() {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+int oob_contract() {
+    std::printf("%s\n", aster::sync::oob_conformance_vector().c_str());
+    return 0;
+}
+
+int bt_oob_info() {
+    auto backend = aster::sync::platform::make_bluetooth_oob_backend();
+    std::printf("bt-oob-info: backend=%s channel=%u magic=%.*s digits=%zu\n",
+                backend->backend_name().c_str(), aster::sync::kRfcommDefaultChannel,
+                static_cast<int>(aster::sync::kOobFrameMagic.size()),
+                aster::sync::kOobFrameMagic.data(), aster::sync::kOobCodeDigits);
+    return 0;
+}
+
+/// 内存双工链路：两端并发执行，让同一套 exchange_oob_frames 在无蓝牙硬件时也能完整自检。
+struct MemoryChannel {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::string> queue;
+
+    bool write(std::string_view frame, std::string* error) {
+        if (frame.size() > aster::sync::kOobMaxFrameBytes) {
+            *error = "OOB frame too large";
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock{mu};
+            queue.push_back(std::string{frame});
+        }
+        cv.notify_one();
+        return true;
+    }
+    bool read(std::string* frame, std::string* error) {
+        std::unique_lock<std::mutex> lock{mu};
+        if (!cv.wait_for(lock, std::chrono::seconds {3}, [this] { return !queue.empty(); })) {
+            *error = "OOB peer timed out";
+            return false;
+        }
+        *frame = std::move(queue.front());
+        queue.pop_front();
+        return true;
+    }
+};
+
+struct MemoryDuplex {
+    MemoryChannel a_to_b;
+    MemoryChannel b_to_a;
+};
+
+std::string tamper_oob_code(std::string frame) {
+    const std::string needle = "\"code\":\"";
+    const std::size_t pos = frame.find(needle);
+    if (pos == std::string::npos) return frame;
+    const std::size_t start = pos + needle.size();
+    if (start + 6u > frame.size()) return frame;
+    const std::string replacement = frame.substr(start, 6u) == "000000" ? "999999" : "000000";
+    frame.replace(start, 6u, replacement);
+    return frame;
+}
+
+int oob_check(const char* keystore_dir, const char* trust_db_path) {
+    using namespace aster::sync;
+    auto backend = platform::make_tls_backend(keystore_dir);
+    platform::TlsIdentity local_a;
+    platform::TlsIdentity local_b;
+    std::string error;
+    if (!backend->ensure_identity("oob-a", "OOB A", &local_a, &error) ||
+        !backend->ensure_identity("oob-b", "OOB B", &local_b, &error)) {
+        std::fprintf(stderr, "oob-check: TLS identity unavailable: %s\n", error.c_str());
+        return 1;
+    }
+    const std::string nonce = platform::make_oob_nonce();
+    MemoryDuplex wire;
+    platform::OobResult result_a;
+    platform::OobResult result_b;
+    std::string error_a;
+    std::string error_b;
+    const platform::OobRead read_a = [&wire](std::string* frame, std::string* err) {
+        return wire.b_to_a.read(frame, err);
+    };
+    const platform::OobWrite write_a = [&wire](std::string_view frame, std::string* err) {
+        return wire.a_to_b.write(frame, err);
+    };
+    const platform::OobRead read_b = [&wire](std::string* frame, std::string* err) {
+        return wire.a_to_b.read(frame, err);
+    };
+    const platform::OobWrite write_b = [&wire](std::string_view frame, std::string* err) {
+        return wire.b_to_a.write(frame, err);
+    };
+    std::thread peer_a([&] {
+        (void)platform::exchange_oob_frames(read_a, write_a, local_a, nonce, &result_a, &error_a);
+    });
+    const bool ok_b = platform::exchange_oob_frames(read_b, write_b, local_b, nonce, &result_b,
+                                                   &error_b);
+    peer_a.join();
+    if (!ok_b || error_a.empty() == false ||
+        result_a.verdict != OobVerdict::Match || result_b.verdict != OobVerdict::Match) {
+        std::fprintf(stderr, "oob-check: exchange failed: %s / %s\n", error_a.c_str(),
+                     error_b.c_str());
+        return 1;
+    }
+    if (result_a.code != result_b.code || !is_oob_code(result_a.code) ||
+        result_a.peer.public_key_hash != local_b.public_key_hash ||
+        result_b.peer.public_key_hash != local_a.public_key_hash ||
+        result_a.verdict != OobVerdict::Match || result_b.verdict != OobVerdict::Match) {
+        std::fprintf(stderr, "oob-check: mutual numeric comparison failed\n");
+        return 1;
+    }
+    std::printf("oob-check: numeric code %s matches on both peers\n", result_a.code.c_str());
+    std::printf("  A sees B : %s / pin %s\n", result_a.peer.device_id.c_str(),
+                result_a.peer.public_key_hash.c_str());
+    std::printf("  B sees A : %s / pin %s\n", result_b.peer.device_id.c_str(),
+                result_b.peer.public_key_hash.c_str());
+
+    // 通过 OOB 的 SPKI pin 必须能写入 trust.db 并驱动 mTLS 信任集合。
+    const std::string db_a = std::string{trust_db_path} + ".a";
+    const std::string db_b = std::string{trust_db_path} + ".b";
+    auto trust_a = load_trust_db(db_a.c_str());
+    auto trust_b = load_trust_db(db_b.c_str());
+    if (!trust_a || !trust_b) return 1;
+    auto init_a = trust_a->create_identity(local_a.device_id, local_a.alias);
+    auto init_b = trust_b->create_identity(local_b.device_id, local_b.alias);
+    if (!init_a || !init_b) {
+        std::fprintf(stderr, "oob-check: trust.db identity failed\n");
+        return 1;
+    }
+    auto bind_a = trust_a->bind_tls_identity(local_a.fingerprint, local_a.public_key_hash,
+                                             local_a.alias);
+    auto bind_b = trust_b->bind_tls_identity(local_b.fingerprint, local_b.public_key_hash,
+                                             local_b.alias);
+    if (!bind_a || !bind_b) {
+        std::fprintf(stderr, "oob-check: trust.db TLS binding failed\n");
+        return 1;
+    }
+    const std::uint64_t now_ms = now_steady_ms();
+    auto rec_a = trust_a->record_tofu_peer(result_a.peer.fingerprint,
+                                           result_a.peer.public_key_hash, now_ms);
+    auto rec_b = trust_b->record_tofu_peer(result_b.peer.fingerprint,
+                                           result_b.peer.public_key_hash, now_ms);
+    if (!rec_a || !rec_b) {
+        std::fprintf(stderr, "oob-check: trust.db record failed: %s / %s\n",
+                     rec_a ? "" : rec_a.error().message.c_str(),
+                     rec_b ? "" : rec_b.error().message.c_str());
+        return 1;
+    }
+    const bool pins_ok =
+        std::find(trust_a->trusted_pins().begin(), trust_a->trusted_pins().end(),
+                  local_b.public_key_hash) != trust_a->trusted_pins().end() &&
+        std::find(trust_b->trusted_pins().begin(), trust_b->trusted_pins().end(),
+                  local_a.public_key_hash) != trust_b->trusted_pins().end();
+    if (!pins_ok) {
+        std::fprintf(stderr, "oob-check: persisted pins do not match TLS identities\n");
+        return 1;
+    }
+
+    // 负向：篡改 confirm 帧的 6 位数字码 / 重放不同 nonce 必须拒绝。
+    OobPairingSession session_a(local_a.device_id, local_a.alias, local_a.fingerprint,
+                                local_a.public_key_hash, nonce);
+    OobPairingSession session_b(local_b.device_id, local_b.alias, local_b.fingerprint,
+                                local_b.public_key_hash, nonce);
+    OobOffer peer_offer;
+    peer_offer.device_id = local_b.device_id;
+    peer_offer.alias = local_b.alias;
+    peer_offer.certificate_fingerprint = local_b.fingerprint;
+    peer_offer.spki_pin = local_b.public_key_hash;
+    peer_offer.nonce = nonce;
+    std::string peer_frame;
+    std::string confirm_frame;
+    std::string wrong_confirm_code;
+    const auto offer_ok = encode_oob_offer(peer_offer, &peer_frame);
+    const auto offer_verdict = session_a.accept_peer_offer(peer_frame, nullptr);
+    const auto confirm_ok = encode_oob_confirm(session_a.expected_code(local_b.public_key_hash),
+                                               &confirm_frame);
+    const std::string tampered_frame = tamper_oob_code(confirm_frame);
+    const auto tampered_verdict = decode_oob_confirm(tampered_frame, &wrong_confirm_code);
+    const auto numeric_verdict = session_a.confirm_numeric_code(wrong_confirm_code);
+    if (!offer_ok || offer_verdict != OobVerdict::Match || !confirm_ok ||
+        tampered_verdict != OobVerdict::Match || numeric_verdict != OobVerdict::Mismatch) {
+        std::fprintf(stderr,
+                     "oob-check: tampered numeric code was not rejected (offer=%d/%s confirm=%d "
+                     "tampered=%s/%s numeric=%s)\n",
+                     offer_ok ? 1 : 0, std::string{oob_verdict_name(offer_verdict)}.c_str(),
+                     confirm_ok ? 1 : 0, tampered_frame.c_str(),
+                     std::string{oob_verdict_name(tampered_verdict)}.c_str(),
+                     std::string{oob_verdict_name(numeric_verdict)}.c_str());
+        return 1;
+    }
+    auto wrong_nonce = peer_offer;
+    wrong_nonce.nonce = std::string(32u, 'f');
+    std::string wrong_nonce_frame;
+    if (!encode_oob_offer(wrong_nonce, &wrong_nonce_frame) ||
+        session_b.accept_peer_offer(wrong_nonce_frame, nullptr) != OobVerdict::NonceMismatch) {
+        std::fprintf(stderr, "oob-check: replayed nonce was not rejected\n");
+        return 1;
+    }
+    std::printf("oob-check: PASS (OOB 6-digit binding persisted to both trust.db files)\n");
+    return 0;
+}
+
+int bt_oob_run(int argc, char** argv, bool serve) {
+    // <bdaddr|any> <channel> <keystore> <device-id> <alias> <trust.db> <timeout-ms> <confirm-code>
+    if (argc < 10) {
+        print_help();
+        return 2;
+    }
+    const char* address = argv[2];
+    const unsigned long channel = std::strtoul(argv[3], nullptr, 10);
+    const unsigned long timeout_ms = std::strtoul(argv[8], nullptr, 10);
+    const std::string confirm_code = argv[9];
+    if (channel == 0ul || channel > 30ul || timeout_ms == 0ul ||
+        !aster::sync::is_oob_code(confirm_code)) {
+        std::fprintf(stderr, "bt-oob: invalid channel / timeout / 6-digit confirm-code\n");
+        return 2;
+    }
+    auto tls = aster::sync::platform::make_tls_backend(argv[4]);
+    auto bt = aster::sync::platform::make_bluetooth_oob_backend();
+    aster::sync::platform::OobResult result;
+    std::string error;
+    const bool ok = serve
+        ? bt->serve_once(address, static_cast<unsigned>(channel), *tls, argv[5], argv[6],
+                         static_cast<int>(timeout_ms), &result, &error)
+        : bt->connect_once(address, static_cast<unsigned>(channel), *tls, argv[5], argv[6],
+                           static_cast<int>(timeout_ms), &result, &error);
+    if (!ok) {
+        std::fprintf(stderr, "bt-oob: %s\n", error.c_str());
+        return 1;
+    }
+    if (result.code != confirm_code || aster::sync::compare_oob_code(result.code, result.peer_code) !=
+                                           aster::sync::OobVerdict::Match) {
+        std::fprintf(stderr, "bt-oob: 6-digit comparison failed (expected %s, shown %s / %s)\n",
+                     result.code.c_str(), confirm_code.c_str(), result.peer_code.c_str());
+        return 1;
+    }
+    auto db = load_trust_db(argv[7]);
+    if (!db) return 1;
+    auto recorded = db->record_tofu_peer(result.peer.fingerprint, result.peer.public_key_hash,
+                                         now_steady_ms());
+    if (!recorded) {
+        std::fprintf(stderr, "bt-oob: trust.db record failed: %s\n",
+                     recorded.error().message.c_str());
+        return 1;
+    }
+    std::printf("bt-oob: PASS (backend=%s, numeric code %s)\n", bt->backend_name().c_str(),
+                result.code.c_str());
+    std::printf("  peer        : %s (%s)\n", result.peer.device_id.c_str(),
+                result.peer.alias.c_str());
+    std::printf("  pinned SPKI : %s\n", result.peer.public_key_hash.c_str());
+    return 0;
+}
+
 int trust_init(const char* path, const char* alias, const char* device_id,
                const char* keystore_dir) {
     auto db = load_trust_db(path);
@@ -1753,6 +2026,14 @@ int main(int argc, char** argv) {
     if (cmd == "lan-send-tls") return lan_send_tls(argc, argv);
     if (cmd == "tls-contract") return tls_contract();
     if (cmd == "tls-identity") return tls_identity(argc, argv);
+    if (cmd == "oob-contract") return oob_contract();
+    if (cmd == "bt-oob-info") return bt_oob_info();
+    if (cmd == "oob-check") {
+        return argc >= 4 ? oob_check(argv[2], argv[3]) : (print_help(), 2);
+    }
+    if (cmd == "bt-oob-serve" || cmd == "bt-oob-connect") {
+        return bt_oob_run(argc, argv, cmd == "bt-oob-serve");
+    }
     if (cmd == "lan-send") {
         return argc >= 4 ? lan_send(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr,
                                     argc >= 6 ? static_cast<std::size_t>(

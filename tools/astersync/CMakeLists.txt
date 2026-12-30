@@ -11,8 +11,16 @@ if(NOT WIN32 AND NOT APPLE)
     endif()
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(ASTER_SYNC_BT_OOB_SOURCES bluetooth_oob_linux.cpp)
+else()
+    set(ASTER_SYNC_BT_OOB_SOURCES bluetooth_oob_stub.cpp)
+endif()
+
 add_executable(aster_sync
     main.cpp
+    bluetooth_oob.cpp
+    ${ASTER_SYNC_BT_OOB_SOURCES}
     lan_interface.cpp
     lan_socket.cpp
     lan_link.cpp
