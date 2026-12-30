@@ -13,6 +13,7 @@
 #include <aster/sync/json.hpp>
 #include <aster/sync/prefs_db.hpp>
 #include <aster/sync/prefs_store.hpp>
+#include <aster/sync/prefs_sync.hpp>
 #include <aster/sync/session.hpp>
 #include <aster/sync/protocol.hpp>
 #include <aster/sync/oob_pairing.hpp>
@@ -145,16 +146,19 @@ void print_help() {
         "                                     打印同步库状态（版本向量、墓碑、来源设备）\n"
         "  aster-sync library-delete <root> <name.docx> [now-ms]\n"
         "                                     本地删除：推进版本向量并落墓碑\n"
-        "  aster-sync prefs-set <prefs.db> <device> <key> <value> [wall-ms]\n"
+        "  aster-sync prefs-set <prefs.db> <device> <key> <value> [wall-ms] [user|device]\n"
         "  aster-sync prefs-remove <prefs.db> <device> <key> [wall-ms]\n"
-        "                                     写入 / 删除一条用户偏好（自动快照 + 原子落盘）\n"
+        "                                     写入 / 删除一条偏好（device 作用域永不外传）\n"
         "  aster-sync prefs-show <prefs.db>  打印全部偏好与快照数量\n"
         "  aster-sync prefs-export <prefs.db> <out.json>\n"
         "                                     导出用户作用域互换包（不含 device 作用域）\n"
         "  aster-sync prefs-import <prefs.db> <in.json> [now-ms]\n"
         "                                     校验并合并远端偏好，报告变更条数\n"
         "  aster-sync prefs-rollback <prefs.db> <at-ms> [now-ms]\n"
-        "                                     回滚到 at-ms 之前最近的快照（30 天窗口）\n",
+        "                                     回滚到 at-ms 之前最近的快照（30 天窗口）\n"
+        "  aster-sync prefs-sync-tls <keystore> <device-id> <alias> <ip:port> <prefs.db>\n"
+        "                                     [peer-pin|tofu] [trust.db]\n"
+        "                                     通过 mTLS 双向合并用户偏好（device 作用域永不外传）\n",
         static_cast<int>(kVersion.size()), kVersion.data());
 }
 
@@ -303,13 +307,17 @@ int http_check() {
         "POST /api/aster/v1/prepare-sync HTTP/1.1\r\n"
         "Content-Length: 2\r\n\r\n{}";
     const auto req = parse_http_request(raw);
+    HttpRequest prefs_req;
+    prefs_req.method = HttpMethod::Post;
+    prefs_req.path = std::string{kRoutePrefsSync};
     if (!req || match_route(*req) != ApiRoute::PrepareSync ||
+        match_route(prefs_req) != ApiRoute::PrefsSync ||
         make_error(422, "Unprocessable Entity", "checksum").status != 422) {
         std::fprintf(stderr, "http-check: REST layer failed\n");
         return 1;
     }
     std::printf("http-check: PASS\n");
-    std::printf("  routes           : info / register / prepare-sync / chunk / cancel\n");
+    std::printf("  routes           : info / register / prepare-sync / chunk / cancel / prefs-sync\n");
     std::printf("  body limit       : %zu bytes\n", kMaxJsonBody);
     return 0;
 }
@@ -541,7 +549,8 @@ std::int64_t parse_now_or_clock(int argc, char** argv, int index) {
 }
 
 int prefs_set(const char* db_path, const char* device, const char* key, const char* value,
-              std::int64_t wall_ms, bool remove) {
+              std::int64_t wall_ms, bool remove,
+              aster::sync::PrefScope scope = aster::sync::PrefScope::User) {
     aster::sync::PrefsDatabase db{db_path, device};
     auto loaded = db.load();
     if (!loaded) {
@@ -550,7 +559,7 @@ int prefs_set(const char* db_path, const char* device, const char* key, const ch
     }
     const aster::sync::Hlc clock{static_cast<std::uint64_t>(wall_ms), 0, device};
     auto changed = remove ? db.remove(key, clock)
-                          : db.set(key, value, clock, aster::sync::PrefScope::User);
+                          : db.set(key, value, clock, scope);
     if (!changed) {
         std::fprintf(stderr, "%s failed: %s\n", remove ? "prefs-remove" : "prefs-set",
                      changed.error().message.c_str());
@@ -561,9 +570,10 @@ int prefs_set(const char* db_path, const char* device, const char* key, const ch
                     remove ? "prefs-remove" : "prefs-set");
         return 0;
     }
-    std::printf("%s: PASS (%s, device=%s, wallMs=%lld, snapshots=%zu)\n",
-                remove ? "prefs-remove" : "prefs-set", key, device,
-                static_cast<long long>(wall_ms), db.snapshot_count());
+    std::printf("%s: PASS (%s, scope=%s, device=%s, wallMs=%lld, snapshots=%zu)\n",
+                remove ? "prefs-remove" : "prefs-set", key,
+                remove ? "user" : (scope == aster::sync::PrefScope::Device ? "device" : "user"),
+                device, static_cast<long long>(wall_ms), db.snapshot_count());
     return 0;
 }
 
@@ -1214,7 +1224,7 @@ std::optional<aster::sync::TrustDatabase> load_trust_db(const char* path);
 
 int lan_serve_tls(int argc, char** argv) {
     // lan-serve-tls <keystore> <device-id> <alias> <bind-ip> <port> <out-dir>
-    //               [max-requests] [peer-pin|tofu] [trust.db]
+    //               [max-requests] [peer-pin|tofu] [trust.db] [prefs.db]
     if (argc < 8) {
         print_help();
         return 2;
@@ -1257,6 +1267,19 @@ int lan_serve_tls(int argc, char** argv) {
     std::printf("lan-serve-tls: identity %s pin=%s backend=%s\n", identity.device_id.c_str(),
                 identity.public_key_hash.c_str(), backend->backend_name().c_str());
     aster::sync::lan::LanSyncServer server{identity.alias, identity.public_key_hash, argv[7]};
+    std::optional<aster::sync::PrefsDatabase> prefs_db;
+    std::optional<aster::sync::PrefsSyncExchange> prefs_sync;
+    if (argc >= 12 && argv[11][0] != '\0') {
+        prefs_db.emplace(argv[11], identity.device_id);
+        const auto loaded = prefs_db->load();
+        if (!loaded) {
+            std::fprintf(stderr, "lan-serve-tls: prefs load failed: %s\n",
+                         loaded.error().message.c_str());
+            return 1;
+        }
+        prefs_sync.emplace(&*prefs_db);
+        server.set_prefs_sync(&*prefs_sync);
+    }
     return server.serve_tls(argv[5], static_cast<std::uint16_t>(port), max_requests,
                             backend.get(), policy, db ? &*db : nullptr);
 }
@@ -1315,6 +1338,84 @@ int lan_send_tls(int argc, char** argv) {
         }
     }
     return rc;
+}
+
+int prefs_sync_tls(int argc, char** argv) {
+    // prefs-sync-tls <keystore> <device-id> <alias> <ip:port> <prefs.db>
+    //                [peer-pin|tofu] [trust.db]
+    using namespace aster::sync;
+    if (argc < 7) {
+        print_help();
+        return 2;
+    }
+    auto backend = platform::make_tls_backend(argv[2]);
+    platform::TlsIdentity identity;
+    std::string error;
+    if (!backend->ensure_identity(argv[3], argv[4], &identity, &error)) {
+        std::fprintf(stderr, "prefs-sync-tls: %s\n", error.c_str());
+        return 1;
+    }
+    std::optional<TrustDatabase> db;
+    if (argc >= 9 && argv[8][0] != '\0') {
+        db = load_trust_db(argv[8]);
+        if (!db) return 1;
+        auto bound = db->bind_tls_identity(identity.fingerprint, identity.public_key_hash,
+                                           identity.alias);
+        if (!bound) {
+            std::fprintf(stderr, "prefs-sync-tls: %s\n", bound.error().message.c_str());
+            return 1;
+        }
+    }
+    PrefsDatabase prefs(argv[6], identity.device_id);
+    const auto loaded = prefs.load();
+    if (!loaded) {
+        std::fprintf(stderr, "prefs-sync-tls: prefs load failed: %s\n",
+                     loaded.error().message.c_str());
+        return 1;
+    }
+    std::size_t device_entries = 0;
+    std::size_t user_entries = 0;
+    for (const auto& [key, entry] : prefs.store().entries()) {
+        (void)key;
+        if (entry.scope == PrefScope::Device) ++device_entries;
+        else ++user_entries;
+    }
+    const std::string request_body = prefs.export_user_bundle();
+
+    TlsClient tls;
+    tls.backend = backend.get();
+    tls.trust_db = db ? &*db : nullptr;
+    const bool pinned = argc >= 8 && std::strcmp(argv[7], "tofu") != 0;
+    if (pinned) {
+        tls.policy.expected_pin = argv[7];
+    } else {
+        tls.policy.allow_first_contact = true;
+    }
+    const auto response = lan_exchange(
+        argv[5], make_request("POST", kRoutePrefsSync, request_body, "application/json"),
+        &error, &tls);
+    if (!response || response->status != 200) {
+        std::fprintf(stderr, "prefs-sync-tls: /prefs-sync failed (%s)\n", error.c_str());
+        return 1;
+    }
+    PrefsSyncExchange client(&prefs);
+    const std::int64_t now_ms = static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    const auto applied = client.apply_response(*response, now_ms);
+    if (!applied) {
+        std::fprintf(stderr, "prefs-sync-tls:merge failed: %s\n", applied.error().message.c_str());
+        return 1;
+    }
+    std::printf("prefs-sync-tls: PASS (sent %zu user field(s), applied %zu field(s), "
+                "device-scope kept local: %zu, tls=%s / %s)\n",
+                user_entries, applied.value(), device_entries,
+                backend->backend_name().c_str(), backend->keystore_name().c_str());
+    if (db) {
+        std::printf("  trust.db        : %s (%zu trusted pins, %zu revoked)\n",
+                    db->path().c_str(), db->trusted_pins().size(), db->revoked_pins().size());
+    }
+    return 0;
 }
 
 int lan_repack(const char* out_dir, const char* out_pack) {
@@ -2067,8 +2168,21 @@ int main(int argc, char** argv) {
                          : (print_help(), 2);
     }
     if (cmd == "prefs-set") {
-        return argc >= 6 ? prefs_set(argv[2], argv[3], argv[4], argv[5], parse_now_or_clock(argc, argv, 6), false)
-                         : (print_help(), 2);
+        if (argc < 6) {
+            print_help();
+            return 2;
+        }
+        auto scope = aster::sync::PrefScope::User;
+        if (argc >= 8) {
+            if (std::string_view{argv[7]} == "device") {
+                scope = aster::sync::PrefScope::Device;
+            } else if (std::string_view{argv[7]} != "user") {
+                print_help();
+                return 2;
+            }
+        }
+        return prefs_set(argv[2], argv[3], argv[4], argv[5],
+                         parse_now_or_clock(argc, argv, 6), false, scope);
     }
     if (cmd == "prefs-remove") {
         return argc >= 5 ? prefs_set(argv[2], argv[3], argv[4], "", parse_now_or_clock(argc, argv, 5), true)
@@ -2089,6 +2203,7 @@ int main(int argc, char** argv) {
                                           parse_now_or_clock(argc, argv, 4))
                          : (print_help(), 2);
     }
+    if (cmd == "prefs-sync-tls") return prefs_sync_tls(argc, argv);
     print_help();
     return cmd == "--help" ? 0 : 2;
 }

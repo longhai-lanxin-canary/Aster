@@ -12,6 +12,7 @@ add_library(aster_sync_core STATIC
     src/oob_pairing.cpp
     src/prefs_db.cpp
     src/prefs_store.cpp
+    src/prefs_sync.cpp
     src/protocol.cpp
     src/trust_db.cpp
     src/tls_policy.cpp

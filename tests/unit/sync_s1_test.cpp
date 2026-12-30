@@ -177,7 +177,7 @@ void test_info_dto_and_vector() {
     ASTER_CHECK(vector.find("\"routes\"") != std::string::npos);
     ASTER_CHECK(vector.find("\"chunkToken\"") != std::string::npos);
     ASTER_CHECK(vector.substr(nl + 1) ==
-                "7ffdb62c70b6dd9b97383b1408251ede9e0b9e91fd2ab3a2eabd28d53ce3554a");
+                "990a0ae34b5083f518ad18a324953d655703d749c76a3f084dafbf5aa8cba106");
 }
 
 } // namespace

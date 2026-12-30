@@ -52,7 +52,7 @@ jobs:
         run: |
           ./build/tools/astersync/aster-sync egress-check
           ./build/tools/astersync/aster-sync protocol-vector > /tmp/aster-vector.txt
-          python3 -c "import hashlib,pathlib; p=pathlib.Path('/tmp/aster-vector.txt').read_text().strip().splitlines(); assert len(p)==2; assert hashlib.sha256(p[0].encode()).hexdigest()==p[1]; assert p[1]=='7ffdb62c70b6dd9b97383b1408251ede9e0b9e91fd2ab3a2eabd28d53ce3554a'; print('protocol vector: cross-platform deterministic, digest ok')"
+          python3 -c "import hashlib,pathlib; p=pathlib.Path('/tmp/aster-vector.txt').read_text().strip().splitlines(); assert len(p)==2; assert hashlib.sha256(p[0].encode()).hexdigest()==p[1]; assert p[1]=='990a0ae34b5083f518ad18a324953d655703d749c76a3f084dafbf5aa8cba106'; print('protocol vector: cross-platform deterministic, digest ok')"
 
       - name: 同步载荷端到端自检 (CAS bundle / 差量 / 保真门禁)
         if: runner.os == 'Linux'
@@ -418,6 +418,77 @@ jobs:
           $S prefs-show $P/a.db
           $S prefs-show $P/b.db
           python3 -c "import json,pathlib; load=lambda p:{e['key']:e for e in json.loads(pathlib.Path(p).read_text())['entries']}; a=load('/tmp/aster-prefs/a.db'); b=load('/tmp/aster-prefs/b.db'); assert a['ui.theme']['value']=='dark'; assert a['editor.font']['tombstone'] and b['editor.font']['tombstone']; assert a['ui.theme']['clock']['node']=='devB'; assert b['ui.theme']['value']=='dark'; assert b['ui.theme']['clock']['wallMs']==5000; print('prefs sync: field-level LWW / tombstone / 30-day rollback ok')"
+
+      - name: "偏好 mTLS 传输闭环自检 (S2 / ADR-016 + ADR-017: 双向收敛 / device 隔离 / 公钥固定)"
+        if: runner.os == 'Linux'
+        run: |
+          S=./build/tools/astersync/aster-sync
+          T=/tmp/aster-prefs-mtls
+          rm -rf $T && mkdir -p $T/recv1 $T/recv2 $T/recv3
+          $S trust-init $T/a.db "Aster Server" dev-srv $T/ks/a > /dev/null
+          $S trust-init $T/b.db "Aster Client" dev-cli $T/ks/b > /dev/null
+          $S prefs-set $T/a.prefs.db dev-srv ui.theme light 1000 user > /dev/null
+          $S prefs-set $T/a.prefs.db dev-srv editor.font 14 1010 user > /dev/null
+          $S prefs-set $T/a.prefs.db dev-srv path.home /home/devA 1020 device > /dev/null
+          $S prefs-set $T/b.prefs.db dev-cli ui.theme dark 1030 user > /dev/null
+          $S prefs-set $T/b.prefs.db dev-cli recent.doc report.docx 1040 user > /dev/null
+          $S prefs-set $T/b.prefs.db dev-cli printer.default HP-LaserJet 1050 device > /dev/null
+
+          # 首次接触：一次 mTLS 往返完成双向 LWW 收敛，device 作用域留在本机
+          $S lan-serve-tls $T/ks/a dev-srv "Aster Server" 127.0.0.1 54651 $T/recv1 4 tofu $T/a.db $T/a.prefs.db > $T/srv1.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" $T/srv1.log && break; sleep 0.1; done
+          $S prefs-sync-tls $T/ks/b dev-cli "Aster Client" 127.0.0.1:54651 $T/b.prefs.db tofu $T/b.db > $T/cli1.log
+          wait $SERVER || { cat $T/srv1.log; exit 1; }
+          grep -q "device-scope kept local: 1" $T/cli1.log
+          grep -q "prefs-sync applied 3 field(s)" $T/srv1.log
+          grep -q "persisted TOFU pin" $T/srv1.log
+          python3 -c "
+          import json,pathlib
+          for name in ('a','b'):
+              d=json.loads(pathlib.Path('$T/'+name+'.prefs.db').read_text())
+              e={x['key']:x for x in d['entries']}
+              assert e['ui.theme']['value']=='dark' and e['ui.theme']['scope']=='user'
+              assert e['editor.font']['value']=='14' and e['recent.doc']['value']=='report.docx'
+              assert ('path.home' in e)==(name=='a') and e.get('path.home',{}).get('scope') in (None,'device')
+              assert ('printer.default' in e)==(name=='b') and e.get('printer.default',{}).get('scope') in (None,'device')
+              t=json.loads(pathlib.Path('$T/'+name+'.db').read_text())
+              assert len(t['trusted'])==1 and t['trusted'][0]['state']=='active'
+          print('prefs mTLS: bidirectional LWW convergence, device-scope isolation, mutual TOFU pins ok')
+          "
+
+          # 再次同步：仅使用持久钉扎公钥，不再触发首次接触
+          $S lan-serve-tls $T/ks/a dev-srv "Aster Server" 127.0.0.1 54652 $T/recv2 4 tofu $T/a.db $T/a.prefs.db > $T/srv2.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" $T/srv2.log && break; sleep 0.1; done
+          $S prefs-sync-tls $T/ks/b dev-cli "Aster Client" 127.0.0.1:54652 $T/b.prefs.db tofu $T/b.db > $T/cli2.log
+          wait $SERVER || { cat $T/srv2.log; exit 1; }
+          grep -q "(allow)" $T/srv2.log
+          ! grep -q "first-contact" $T/srv2.log
+
+          # 未知/不匹配公钥：偏好通道同样拒绝，不降级明文
+          $S trust-init $T/c.db "Rogue Client" dev-rogue $T/ks/c > /dev/null
+          $S lan-serve-tls $T/ks/a dev-srv "Aster Server" 127.0.0.1 54653 $T/recv3 1 tofu $T/a.db $T/a.prefs.db > $T/srv3.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" $T/srv3.log && break; sleep 0.1; done
+          if $S prefs-sync-tls $T/ks/c dev-rogue "Rogue Client" 127.0.0.1:54653 $T/b.prefs.db 0000000000000000000000000000000000000000000000000000000000000000 $T/c.db > $T/cli3.log 2>&1; then
+            echo "rogue prefs peer must be rejected"; exit 1
+          fi
+          wait $SERVER || true
+          grep -q "handshake rejected (TLS peer rejected: pin-mismatch)" $T/srv3.log
+
+          # 撤销：已撤销设备不得再通过偏好通道同步
+          B_FP=$(python3 -c "import json;print(json.load(open('$T/b.db'))['device']['fingerprint'])")
+          $S trust-revoke $T/a.db "$B_FP" > /dev/null
+          $S lan-serve-tls $T/ks/a dev-srv "Aster Server" 127.0.0.1 54654 $T/recv3 1 tofu $T/a.db $T/a.prefs.db > $T/srv4.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" $T/srv4.log && break; sleep 0.1; done
+          if $S prefs-sync-tls $T/ks/b dev-cli "Aster Client" 127.0.0.1:54654 $T/b.prefs.db tofu $T/b.db > $T/cli4.log 2>&1; then
+            echo "revoked prefs peer must be rejected"; exit 1
+          fi
+          wait $SERVER || true
+          grep -q "handshake rejected (TLS peer rejected: revoked)" $T/srv4.log
+          echo "ADR-016/017: prefs mTLS closed loop, strict pinning and revocation verified"
 
       - name: 往返验证框架自检（合成样例）
         if: runner.os == 'Linux'

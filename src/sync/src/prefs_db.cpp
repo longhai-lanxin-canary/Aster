@@ -136,6 +136,13 @@ std::optional<PrefEntry> decode_entry(const Json& j, bool with_scope) {
             return std::nullopt;
         }
     } else {
+        // 互换包只允许 user 作用域：伪装成 device 的条目必须拒绝，
+        // 防止远端把本机专属设置（路径、打印机等）诱导成可同步的 user 设置。
+        if (const Json* scope = j.find("scope"); scope != nullptr) {
+            if (scope->type() != JsonType::Str || scope->as_string() != "user") {
+                return std::nullopt;
+            }
+        }
         e.scope = PrefScope::User;
     }
     return e;

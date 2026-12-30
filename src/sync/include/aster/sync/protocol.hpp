@@ -18,6 +18,7 @@ inline constexpr std::string_view kRouteRegister = "/api/aster/v1/register";
 inline constexpr std::string_view kRoutePrepareSync = "/api/aster/v1/prepare-sync";
 inline constexpr std::string_view kRouteChunk = "/api/aster/v1/chunk";
 inline constexpr std::string_view kRouteCancel = "/api/aster/v1/cancel";
+inline constexpr std::string_view kRoutePrefsSync = "/api/aster/v1/prefs-sync";
 inline constexpr std::string_view kMulticastGroup = "224.0.0.167";
 inline constexpr std::uint16_t kDefaultPort = 53317;
 inline constexpr std::size_t kChunkSize = 128u * 1024u;

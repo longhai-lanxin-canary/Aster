@@ -88,7 +88,20 @@ persists attempt counts, while the nonce LRU stays volatile across restarts. CLI
 `trust-revoke`, with a mutual two-device pairing self-check in CI. Fingerprints / key hashes are
 deterministic placeholder commitments until Q9 selects the certificate / keystore strategy.
 
-⬜ Pending: real ECDSA certificate generation and OS keystore integration (per owner-approved
-[ADR-017](ADR-017-platform-native-tls-and-keystore.md): Schannel/CNG on Windows,
-Security.framework/Keychain on macOS, system OpenSSL + libsecret on Linux), actual mutual TLS,
-Bluetooth OOB handshake over RFCOMM, device PIN UI, and six-pair hardware verification.
+✅ **Preferences sync over mTLS landed (S2)**: `PrefsSyncExchange` (CORE, socket-free) handles
+`POST /api/aster/v1/prefs-sync` in one bidirectional round trip: the sender's user-scope bundle
+(with HLC clocks and tombstones) is atomically imported into the receiver's `prefs.db`, and the
+receiver's own user-scope bundle is returned and imported by the sender, yielding deterministic
+field-level LWW convergence without a second connection. A bundle entry carrying a non-`user`
+`scope` field is rejected, so a remote peer cannot induce a `device`-scoped setting into the
+sync set; `device` entries never enter either direction of the exchange. The bearer is the
+ADR-017 TLS 1.3 mTLS + `trust.db` SPKI pinning channel (`prefs-sync-tls` and the optional
+trailing `prefs.db` on `lan-serve-tls`); TOFU persistence, strict pinning, pin-mismatch and
+revocation apply identically to preference and document traffic. CLI `prefs-set` accepts an
+optional `[user|device]` scope so machine-specific settings such as absolute paths and printers
+can be created and verified locally.
+
+⬜ Pending: Windows Schannel/CNG and macOS Security.framework/Keychain TLS/keystore backends
+(per owner-approved [ADR-017](ADR-017-platform-native-tls-and-keystore.md); Linux uses system
+OpenSSL 3.x + a `0600` file keystore, libsecret wiring pending), Windows/macOS RFCOMM adapters,
+device PIN / rollback UI, and six-pair hardware verification.

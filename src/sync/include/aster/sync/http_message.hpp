@@ -11,7 +11,7 @@ namespace aster::sync {
 
 enum class HttpMethod { Get, Post, Unknown };
 
-enum class ApiRoute { Info, Register, PrepareSync, Chunk, Cancel, Unknown };
+enum class ApiRoute { Info, Register, PrepareSync, Chunk, Cancel, PrefsSync, Unknown };
 
 /// LocalSend 风格 REST 消息的纯解析/构造层：不读写任何 socket、不启动服务器
 struct HttpRequest {

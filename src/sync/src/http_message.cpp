@@ -133,6 +133,7 @@ std::string_view route_path(ApiRoute route) noexcept {
         case ApiRoute::PrepareSync: return "/api/aster/v1/prepare-sync";
         case ApiRoute::Chunk: return "/api/aster/v1/chunk";
         case ApiRoute::Cancel: return "/api/aster/v1/cancel";
+        case ApiRoute::PrefsSync: return "/api/aster/v1/prefs-sync";
         case ApiRoute::Unknown: return "";
     }
     return "";
@@ -144,6 +145,7 @@ ApiRoute match_route(const HttpRequest& request) noexcept {
     if (request.path == route_path(ApiRoute::PrepareSync)) return ApiRoute::PrepareSync;
     if (request.path == route_path(ApiRoute::Chunk)) return ApiRoute::Chunk;
     if (request.path == route_path(ApiRoute::Cancel)) return ApiRoute::Cancel;
+    if (request.path == route_path(ApiRoute::PrefsSync)) return ApiRoute::PrefsSync;
     return ApiRoute::Unknown;
 }
 

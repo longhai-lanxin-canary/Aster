@@ -197,7 +197,7 @@ std::string protocol_test_vector() {
     info.fingerprint = d.fingerprint;
     Json routes = Json::array_value();
     for (const auto r : {kRouteInfo, kRouteRegister, kRoutePrepareSync, kRouteChunk,
-                         kRouteCancel}) {
+                         kRouteCancel, kRoutePrefsSync}) {
         routes.push(Json::string_value(std::string{r}));
     }
     Json trust = Json::object_value();

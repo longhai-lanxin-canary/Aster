@@ -20,6 +20,7 @@ void register_sync_s1_tests();
 void register_sync_bundle_tests();
 void register_sync_library_tests();
 void register_sync_prefs_tests();
+void register_sync_prefs_sync_tests();
 void register_trust_db_tests();
 void register_sync_lan_tests();
 void register_multicast_tests();
@@ -49,6 +50,7 @@ int main() {
     register_sync_bundle_tests();
     register_sync_library_tests();
     register_sync_prefs_tests();
+    register_sync_prefs_sync_tests();
     register_trust_db_tests();
     register_sync_lan_tests();
     register_interface_policy_tests();

@@ -13,7 +13,7 @@ network symbols** and unchanged `unshare -n` CI.
 |---|---|
 | `lan_socket.hpp/.cpp` | Only socket-API call site: POSIX sockets + Winsock2 in one source, bounded timeouts, no DNS / `getaddrinfo`, egress check before `connect()`, peer check on `accept()` |
 | `lan_link.hpp/.cpp` | `LanLinkTransport`, the first real `ILinkTransport` implementation (one local REST round trip per connection) |
-| `lan_server.hpp/.cpp` | Opt-in bounded receiver: `GET /info`, `POST /prepare-sync`, `POST /chunk`, `POST /cancel` driven by `SyncSession`; chunks stored atomically as `chunks/<sha256>` plus `manifest.json` and `received.json` |
+| `lan_server.hpp/.cpp` | Opt-in bounded receiver: `GET /info`, `POST /prepare-sync`, `POST /chunk`, `POST /cancel`, `POST /prefs-sync` driven by `SyncSession` / `PrefsSyncExchange`; chunks stored atomically as `chunks/<sha256>` plus `manifest.json` and `received.json` |
 
 `parse_http_response()` was added to `aster_sync_core` (pure string parsing, no network API) and
 is covered by unit tests. `check_symbols.py` now applies an explicit local-link symbol allowlist
@@ -24,7 +24,7 @@ is covered by unit tests. `check_symbols.py` now applies an explicit local-link 
 The bundle `manifest.json` is transferred **as an ordinary CAS block**: its hash is
 `sha256(manifest bytes)` and it is the first entry of `missingHashes` in `prepare-sync`. No new
 route, DTO field or `protocol-vector` change was needed, so U1 wire determinism is untouched
-(the CI hash pin stays `7ffdb62c…3554a`). The receiver recognises the first granted hash as the
+(the CI hash pin is `990a0ae3…a106`, updated only when `kRoutePrefsSync` joined the route list). The receiver recognises the first granted hash as the
 manifest ticket, stores it as `manifest.json`, and stores the rest under `chunks/<hash>`.
 
 **Idempotent resume**: the sender always submits the complete hash list, which makes the
@@ -132,6 +132,22 @@ trailing `trust.db` binds the real certificate/SPKI identity (`keySource=tls-spk
 pins on both sides, drives the trusted/revoked pin sets for subsequent handshakes, and rejects
 identity drift, unknown keys and revoked keys. Windows
 (Schannel/CNG) and macOS (Security.framework/Keychain) backends are still pending and fail closed.
+
+## Preferences sync over mTLS (S2 / ADR-016)
+
+`POST /api/aster/v1/prefs-sync` carries a deterministic user-scope `prefs.db` interchange bundle
+(entries + HLC clocks + tombstones, no `device` scope). `PrefsSyncExchange` in `aster_sync_core`
+is socket-free: it atomically imports the request into the receiver's `prefs.db` and returns the
+receiver's own user-scope bundle, so **one mTLS round trip converges both devices** under field-level
+HLC LWW. A bundle carrying a `scope` field other than `user` is rejected before any merge.
+
+`lan-serve-tls` accepts an optional trailing `prefs.db` argument (after the optional `trust.db`),
+and `prefs-sync-tls <keystore> <device-id> <alias> <ip:port> <prefs.db> [peer-pin|tofu] [trust.db]`
+sends the bundle over the same TLS 1.3 mutual-auth channel as document CAS chunks. TOFU-pinned
+peers, strict pinning, `pin-mismatch` and revocation behave identically for both document and
+preference traffic; there is no plaintext preference channel. CI verifies bidirectional convergence,
+`device`-scope isolation (absolute paths and printers stay local), mutual `trust.db` TOFU
+persistence, strict reconnection, rogue-key rejection and revocation.
 
 ## Bluetooth Classic RFCOMM OOB (ADR-014)
 

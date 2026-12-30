@@ -4,6 +4,7 @@
 // handle() is pure logic (no socket), so the protocol stays testable on all three desktops.
 
 #include <aster/sync/http_message.hpp>
+#include <aster/sync/prefs_sync.hpp>
 #include <aster/sync/session.hpp>
 #include <aster/sync/tls_policy.hpp>
 
@@ -29,6 +30,8 @@ struct LanServerStats {
     std::size_t rejected{0};
     std::size_t registered{0};
     std::size_t tls_peers{0};
+    std::size_t prefs_applied{0};
+    bool prefs_synced{false};
     bool completed{false};
     bool cancelled{false};
 };
@@ -52,12 +55,16 @@ public:
                   platform::ITlsBackend* tls, const TlsPeerPolicy& policy,
                   TrustDatabase* trust_db = nullptr);
 
+    /// 挂载偏好同步处理器（ADR-016）；now_ms == 0 时取系统时钟。
+    void set_prefs_sync(PrefsSyncExchange* prefs_sync, std::int64_t now_ms = 0) noexcept;
+
     const LanServerStats& stats() const noexcept { return stats_; }
     const std::vector<DiscoveredPeer>& peers() const noexcept { return peers_; }
     bool stop_requested() const noexcept { return stop_; }
 
 private:
     HttpResponse on_register(const HttpRequest& request);
+    HttpResponse on_prefs_sync(const HttpRequest& request);
     HttpResponse on_prepare(const HttpRequest& request);
     HttpResponse on_chunk(const HttpRequest& request);
     bool store_chunk(std::string_view hash, std::string_view bytes, bool manifest);
@@ -71,6 +78,8 @@ private:
     SyncSession session_;
     std::vector<DiscoveredPeer> peers_;
     LanServerStats stats_;
+    PrefsSyncExchange* prefs_sync_{nullptr};
+    std::int64_t prefs_now_ms_{0};
     bool stop_{false};
 };
 
