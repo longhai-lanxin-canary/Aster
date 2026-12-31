@@ -19,7 +19,7 @@ jobs:
 
       - name: 安装构建依赖 (Ubuntu)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libfreetype-dev libharfbuzz-dev libicu-dev
 
       - name: 配置
         run: >
@@ -567,13 +567,17 @@ jobs:
           ./build/tools/asterc/asterc docx-table-edit /tmp/aster-e2e.docx 0 insert-cell-paragraph 0 0 1 "Paragraph in cell" /tmp/aster-e2e.cp.docx
           ./build/tools/asterc/asterc docx-import /tmp/aster-e2e.cp.docx
 
+      - name: 100 份结构化合成 docx 保真压测 (Phase 1 前置风险闸门)
+        if: runner.os == 'Linux'
+        run: python3 tools/compatcheck/stress_100.py --asterc ./build/tools/asterc/asterc
+
   desktop-ui:
     name: Qt6 桌面外壳 (ubuntu-24.04)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: 安装 Qt6
-        run: sudo apt-get update && sudo apt-get install -y ninja-build qt6-base-dev
+      - name: 安装 Qt6 与统一字体栈依赖
+        run: sudo apt-get update && sudo apt-get install -y ninja-build qt6-base-dev libfreetype-dev libharfbuzz-dev libicu-dev
       - name: 配置
         run: >
           cmake -S . -B build-ui -G Ninja
@@ -583,6 +587,11 @@ jobs:
         run: cmake --build build-ui --parallel
       - name: 单元测试
         run: ctest --test-dir build-ui --output-on-failure
+      - name: Writer GUI 打开-编辑-保存闭环 (外部 docx / C locale / Preserve Bag)
+        run: |
+          python3 tools/compatcheck/make_synthetic_sample.py /tmp/aster-gui-input.docx
+          QT_QPA_PLATFORM=offscreen ./build-ui/src/app/aster_gui_writer_test \
+            /tmp/aster-gui-saved.docx /tmp/aster-gui-input.docx
 
   offline-audit:
     name: 离线约束审计 (unshare -n + 符号扫描)

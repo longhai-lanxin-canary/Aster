@@ -4,8 +4,13 @@
 
 Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shell, sharing one layout engine and document model across Windows, macOS, and Linux. The goal: **the same document renders with the same page count and the same pixels on every machine**, and works completely in air-gapped, intranet, and classified environments.
 
-> **Current status: Phase 1 pre-flight · UDM v1 docx import / edit foundation**
-> The repository now has a six-layer C++20 module skeleton, real OPC/ZIP container I/O (vendored miniz 2.2.0),
+> **Current status: First usable Writer version (M1) · English (C locale) Qt desktop app**
+> `aster_shell` now opens, displays, edits and saves `.docx` files with a familiar three-row
+> desktop UI, multi-document tabs, undo/redo, caret/selection, IME input, and visible
+> `Preserve Bag: Dropped=0 · 100% coverage · Offline guard on` status. Default and base language
+> is **English (C locale)**; the unified layout uses FreeType + HarfBuzz + ICU (zero DirectWrite /
+> CoreText), and 100 structured synthetic docx variants pass byte-identical round-trip.
+> Underneath sits a six-layer C++20 module skeleton, real OPC/ZIP container I/O (vendored miniz 2.2.0),
 > and a conservative docx importer plus **incremental re-serializer** built on **byte-span anchoring**:
 > paragraphs, tables (rows / cells / merge attributes), `w:sectPr` section properties, and **header/footer part content**
 > are modelled into the UDM via whitelists. Every edit is mapped to a minimal byte patch using
@@ -14,8 +19,9 @@ Aster is built on a custom C++20 document engine with a Qt 6.12 LTS desktop shel
 > table row/cell insertion/deletion plus cell merge attributes, and paragraph insertion/deletion
 > inside table cells — while all other spans and OPC parts are written back byte-for-byte.
 > Span anchoring is **multi-part**, and Preserve Bag byte coverage spans the **entire package**.
-> Pagination, full OOXML codecs (revisions / comments / nested tables), and the Qt UI are still at the
-> interface / minimal-implementation stage — **not yet suitable for daily document editing**.
+> Table/frame UI editing, full OOXML codecs (revisions / comments / nested tables), style panels,
+> printing and PDF export are still open; unmodelled elements stay intact in the Preserve Bag.
+> See [Writer UI design](docs/architecture/writer-ui.md).
 > In parallel, **Phase 6 / S0–S1** has landed the scoped sync foundation: a separate `aster-sync` process
 > with a LocalSend-inspired unified protocol, deterministic JSON, SHA-256 CAS chunk index, version vectors,
 > HLC preference store, scoped egress policy, TOFU/PIN trust ledger, REST session state machine, HTTP

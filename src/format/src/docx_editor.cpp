@@ -1038,6 +1038,81 @@ base::Result<NodeId> DocxEditor::insert_paragraph(std::size_t paragraph_index,
     return new_para.value();
 }
 
+base::Result<NodeId> DocxEditor::append_paragraph(std::string_view text) {
+    std::optional<std::size_t> sect_anchor;
+    std::optional<std::size_t> last_doc_span;
+    for (std::size_t i = 0; i < result_.spans.size(); ++i) {
+        const auto& s = result_.spans[i];
+        if (s.role != SpanRole::BodyElement || s.part_name != "word/document.xml") continue;
+        last_doc_span = i;
+        if (s.state == NodeState::Preserved && !s.synthetic && s.end > s.begin) {
+            const auto it = result_.original_part_bytes.find(s.part_name);
+            if (it == result_.original_part_bytes.end() || s.end > it->second.size()) continue;
+            const std::string_view raw{
+                reinterpret_cast<const char*>(it->second.data() + s.begin), s.end - s.begin};
+            if (raw.find("<w:sectPr") != std::string_view::npos) sect_anchor = i;
+        }
+    }
+    std::size_t anchor = 0;
+    std::size_t at = 0;
+    if (sect_anchor) {
+        anchor = *sect_anchor;
+        at = result_.spans[anchor].begin;
+    } else if (last_doc_span) {
+        anchor = *last_doc_span + 1;
+        at = result_.spans[*last_doc_span].end;
+    }
+    NodeId parent_id = result_.document.root();
+    for (const auto& s : result_.spans) {
+        if (s.role != SpanRole::BodyElement || s.node_id.value == 0) continue;
+        const auto* node = result_.document.node(s.node_id);
+        if (node != nullptr && node->parent().value != 0) {
+            parent_id = node->parent();
+            break;
+        }
+    }
+    const auto* parent = result_.document.node(parent_id);
+    if (parent == nullptr) return Error::make(ErrorCode::NotFound, "paragraph parent missing");
+
+    const auto new_para = result_.document.create_node(NodeKind::Paragraph);
+    if (!new_para) return new_para.error();
+    const auto new_run = result_.document.create_node(NodeKind::Run);
+    if (!new_run) {
+        (void)result_.document.erase(new_para.value());
+        return new_run.error();
+    }
+    (void)result_.document.node(new_run.value())->set_property("text", std::string{text});
+    (void)result_.document.append(new_para.value(), new_run.value());
+    auto inserted = result_.document.insert(parent_id, parent->children().size(), new_para.value());
+    if (!inserted) {
+        (void)result_.document.erase(new_para.value());
+        return inserted.error();
+    }
+    auto xml = serialize_paragraph_xml(result_.document, new_para.value());
+    if (!xml) {
+        (void)result_.document.erase(new_para.value());
+        return xml.error();
+    }
+    const auto* raw = reinterpret_cast<const base::Byte*>(xml.value().data());
+    DocumentSpan span;
+    span.role = SpanRole::BodyElement;
+    span.begin = at;
+    span.end = at;
+    span.part_name = "word/document.xml";
+    span.node_id = new_para.value();
+    span.state = NodeState::Modelled;
+    span.synthetic = true;
+    span.key = span.part_name + "#span-synthetic-" + std::to_string(result_.spans.size());
+    span.patched_bytes = ByteBuffer{raw, raw + xml.value().size()};
+    result_.spans.insert(result_.spans.begin() + static_cast<std::ptrdiff_t>(anchor),
+                         std::move(span));
+    rebuild_span_map(result_.spans, node_to_span_);
+    result_.stats.span_count = result_.spans.size();
+    ++result_.stats.modelled_paragraphs;
+    ++result_.stats.modelled_runs;
+    return new_para.value();
+}
+
 base::Result<void> DocxEditor::erase_paragraph(NodeId para_id) {
     const auto* para = result_.document.node(para_id);
     if (para == nullptr) return Error::make(ErrorCode::NotFound, "paragraph node not found");
@@ -1332,7 +1407,7 @@ base::Result<void> DocxEditor::set_paragraph_text(NodeId para_id, std::string_vi
     return set_run_text(run.value(), new_text);
 }
 
-base::Result<ByteBuffer> DocxEditor::save() {
+base::Result<ByteBuffer> DocxEditor::save() const {
     return export_docx(result_);
 }
 

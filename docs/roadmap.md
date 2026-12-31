@@ -2,8 +2,11 @@
 
 > No calendar deadlines, but **exit criteria must be measurable**. A phase is complete when all its
 > exit criteria are satisfied — not when time runs out.
-> Current status: **Phase 0 · Foundation (in progress)**; the repository has a cloneable, buildable,
-> testable, offline-auditable engineering foundation.
+> Current status: **First usable Writer version (M1) landed**; Phase 0/1/2 partial. The repository
+> has a cloneable, buildable, testable, offline-auditable engineering foundation plus a working
+> English (C locale) Qt Writer that opens, displays, edits and saves `.docx` with Preserve Bag
+> fidelity. Phase 1's first risk gate ran on **100 structured synthetic docx variants**
+> (100/100 byte-identical `document.xml`, `Dropped=0`); real-corpus validation is still open.
 
 ---
 
@@ -12,8 +15,8 @@
 | Deliverable | Exit Criteria | Current Status |
 |---|---|---|
 | Build system (CMake + vcpkg/conan + CI) | Nightly builds pass on all three platforms; all dependencies vendored; CI passes under `unshare -n` | 🟡 CMake + CI in place, dependency vendoring pending |
-| Qt 6.12 LTS integration + pluggable UI skeleton | Main window, menu bar, command bus, and multi-document tabs usable | 🟡 Qt window skeleton in place, command bus pending |
-| Unified font stack (HarfBuzz + ICU + FreeType) | For the same document across all three platforms, glyph outlines and advances are **bit-identical** (automated assertion) | 🟡 Abstract interface in place, real backend pending |
+| Qt 6.12 LTS integration + pluggable UI skeleton | Main window, menu bar, command bus, and multi-document tabs usable | ✅ **M1 Writer landed**: menu bar, toolbar, multi-document tabs, command bus, paper-style document view, caret/selection/IME, undo/redo, open/save, English (C locale) UI ([writer-ui.md](architecture/writer-ui.md)) |
+| Unified font stack (HarfBuzz + ICU + FreeType) | For the same document across all three platforms, glyph outlines and advances are **bit-identical** (automated assertion) | 🟡 **Real backend landed**: `FreeTypeFontStack` shapes with HarfBuzz and breaks lines with ICU; cross-platform bit-identical glyph assertion still pending |
 | Offline verifier | Symbol scanner + network-namespace CI + runtime assertions all in place | ✅ In place; runtime socket interception to be hardened |
 | IPC framework + document worker process | Crash-isolation test: deliberately crash a worker process and verify the main process survives | ⬜ Not started |
 | Platform abstraction layer | One implementation each for file / path / clipboard / printing / IME across platforms | ⬜ Not started |
@@ -38,6 +41,11 @@
 ---
 
 ## Phase 2 · Writer Core
+
+> **M1 (first usable version) landed**: real ICU/HarfBuzz/FreeType layout + pagination, paper-style
+> Qt view, run-level editing via `WriterSession` → `DocxEditor`, byte-snapshot undo/redo, and
+> fidelity-gated open/save/restore. Still below the full Phase 2 exit criteria: table/frame layout,
+> style panel, field system, print/PDF parity, and Word page-count agreement.
 
 | Deliverable | Exit Criteria |
 |---|---|

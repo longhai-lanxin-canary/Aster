@@ -58,6 +58,8 @@ public:
     /// 在第 index 个 Modelled 顶层段落之前插入一个新段落，返回新段落节点 ID
     base::Result<base::NodeId> insert_paragraph(std::size_t paragraph_index,
                                                 std::string_view text);
+    /// 在文档末尾追加一个段落（自动置于 w:sectPr 之前），返回新段落节点 ID
+    base::Result<base::NodeId> append_paragraph(std::string_view text);
 
     /// 删除指定 Modelled 顶层段落（含其全部 Run），对应 span 写回空字节
     base::Result<void> erase_paragraph(base::NodeId para_id);
@@ -93,7 +95,7 @@ public:
     base::Result<void> set_paragraph_text(base::NodeId para_id, std::string_view new_text);
 
     /// 保存为 docx 字节流
-    base::Result<base::ByteBuffer> save();
+    base::Result<base::ByteBuffer> save() const;
 
 private:
     /// 根据当前 UDM 子树重新生成某个 span 的字节补丁

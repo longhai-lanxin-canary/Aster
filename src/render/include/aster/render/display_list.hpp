@@ -2,6 +2,7 @@
 
 #include <aster/base/export.hpp>
 #include <aster/layout/metrics.hpp>
+#include <aster/layout/writer_layout.hpp>
 
 #include <cstdint>
 #include <string>
@@ -44,5 +45,8 @@ public:
 private:
     std::vector<DrawCommand> commands_;
 };
+
+/// 由统一排版结果生成屏幕 / 打印 / PDF 共享的绘制指令流
+ASTER_API DisplayList build_display_list(const layout::WriterLayoutResult& layout);
 
 } // namespace aster::render
