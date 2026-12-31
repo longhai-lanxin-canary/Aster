@@ -87,6 +87,18 @@ implementation without touching the UI or layout engine.
 
 ## Quick Start
 
+### One-command development setup
+
+```bash
+bash scripts/setup-dev.sh            # Linux / macOS: installs deps, builds UI + CLI, runs tests
+```
+```powershell
+.\scripts\setup-dev.ps1              # Windows: checks Qt/Ninja, builds, runs tests
+```
+
+Full instructions for Linux, macOS and Windows (dependencies, presets, IDE, troubleshooting) are in
+[Development Setup](docs/development-setup.md).
+
 ### Prerequisites
 
 | Component | Minimum | Notes |
@@ -94,7 +106,8 @@ implementation without touching the UI or layout engine.
 | CMake | 3.20 | Build system |
 | C++ compiler | GCC 13 / Clang 18 / MSVC 2022 | Full C++20 support required |
 | Ninja (optional) | 1.11 | Recommended generator |
-| Qt6 (optional) | 6.8+, targeting 6.12 LTS | Only needed for the desktop UI; core libraries and CLI have zero Qt dependency |
+| Qt6 (optional) | 6.4+ (targeting 6.12 LTS) | Only needed for the desktop UI; core libraries and CLI have zero Qt dependency |
+| FreeType, HarfBuzz, ICU (optional) | system packages | Real unified font stack + Writer layout; stub fallback keeps builds working without them |
 
 ### Build the core libraries and headless CLI (no Qt required)
 

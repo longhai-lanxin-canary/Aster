@@ -21,12 +21,24 @@ are a good place to start.
 ## Local Build
 
 ```bash
-cmake --preset dev
+bash scripts/setup-dev.sh            # one-command setup (Linux/macOS); see docs/development-setup.md
+```
+
+Or manually with presets:
+
+```bash
+cmake --preset dev                   # core + CLI + tests (no Qt)
 cmake --build --preset dev
 ctest --preset dev
+cmake --preset ui                    # adds the Qt Writer shell
+cmake --build --preset ui
+ctest --test-dir build/ui --output-on-failure
 ./build/dev/tools/asterc/asterc info
 bash tools/offline-check/check_network.sh build/dev
 ```
+
+Windows instructions (PowerShell script, Qt, vcpkg) are in
+[docs/development-setup.md](docs/development-setup.md).
 
 ## Commits and Reviews
 
