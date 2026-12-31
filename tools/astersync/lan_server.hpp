@@ -4,6 +4,7 @@
 // handle() is pure logic (no socket), so the protocol stays testable on all three desktops.
 
 #include <aster/sync/http_message.hpp>
+#include <aster/sync/library_sync.hpp>
 #include <aster/sync/prefs_sync.hpp>
 #include <aster/sync/session.hpp>
 #include <aster/sync/tls_policy.hpp>
@@ -31,6 +32,7 @@ struct LanServerStats {
     std::size_t registered{0};
     std::size_t tls_peers{0};
     std::size_t prefs_applied{0};
+    std::size_t library_applied{0};
     bool prefs_synced{false};
     bool completed{false};
     bool cancelled{false};
@@ -58,6 +60,10 @@ public:
     /// 挂载偏好同步处理器（ADR-016）；now_ms == 0 时取系统时钟。
     void set_prefs_sync(PrefsSyncExchange* prefs_sync, std::int64_t now_ms = 0) noexcept;
 
+    /// 挂载接收端同步库（S5）：每个完成的 CAS 会话在保真门禁后自动入库或生成冲突副本。
+    void set_library(SyncLibrary* library, std::string doc_name,
+                     std::int64_t now_ms = 0) noexcept;
+
     const LanServerStats& stats() const noexcept { return stats_; }
     const std::vector<DiscoveredPeer>& peers() const noexcept { return peers_; }
     bool stop_requested() const noexcept { return stop_; }
@@ -69,6 +75,7 @@ private:
     HttpResponse on_chunk(const HttpRequest& request);
     bool store_chunk(std::string_view hash, std::string_view bytes, bool manifest);
     bool write_received_manifest();
+    bool finalize_library();
 
     std::string alias_;
     std::string fingerprint_;
@@ -80,6 +87,9 @@ private:
     LanServerStats stats_;
     PrefsSyncExchange* prefs_sync_{nullptr};
     std::int64_t prefs_now_ms_{0};
+    SyncLibrary* library_{nullptr};
+    std::string doc_name_;
+    std::int64_t library_now_ms_{0};
     bool stop_{false};
 };
 

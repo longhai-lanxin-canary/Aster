@@ -4,6 +4,8 @@
 #include "platform_tls.hpp"
 
 #include <aster/base/sha256.hpp>
+#include <aster/format/opc_package.hpp>
+#include <aster/sync/bundle.hpp>
 #include <aster/sync/json.hpp>
 #include <aster/sync/protocol.hpp>
 #include <aster/sync/trust_db.hpp>
@@ -12,6 +14,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <utility>
 
@@ -41,6 +44,36 @@ std::string deterministic_session_id(const PrepareSyncRequest& req) {
     return base::sha256(seed).hex().substr(0, 16);
 }
 
+std::int64_t system_clock_ms() {
+    return static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+aster::base::ByteBuffer read_bytes(const std::filesystem::path& path) {
+    using aster::base::ByteBuffer;
+    std::ifstream in{path, std::ios::binary};
+    if (!in) return {};
+    const std::string text{std::istreambuf_iterator<char>{in},
+                           std::istreambuf_iterator<char>{}};
+    if (!in.eof() && !in.good()) return {};
+    ByteBuffer bytes;
+    bytes.reserve(text.size());
+    for (const char c : text) {
+        bytes.push_back(static_cast<std::byte>(static_cast<unsigned char>(c)));
+    }
+    return bytes;
+}
+
+const char* library_action_name(LibraryAction action) noexcept {
+    switch (action) {
+        case LibraryAction::AdoptRemote: return "adopt-remote";
+        case LibraryAction::KeepLocal: return "keep-local";
+        case LibraryAction::ConflictCopy: return "conflict-copy";
+        case LibraryAction::NoChange: return "no-change";
+    }
+    return "unknown";
+}
+
 } // namespace
 
 LanSyncServer::LanSyncServer(std::string alias, std::string fingerprint, std::string out_dir)
@@ -49,6 +82,13 @@ LanSyncServer::LanSyncServer(std::string alias, std::string fingerprint, std::st
 void LanSyncServer::set_prefs_sync(PrefsSyncExchange* prefs_sync, std::int64_t now_ms) noexcept {
     prefs_sync_ = prefs_sync;
     prefs_now_ms_ = now_ms;
+}
+
+void LanSyncServer::set_library(SyncLibrary* library, std::string doc_name,
+                                std::int64_t now_ms) noexcept {
+    library_ = library;
+    doc_name_ = std::move(doc_name);
+    library_now_ms_ = now_ms;
 }
 
 HttpResponse LanSyncServer::handle(const HttpRequest& request) {
@@ -110,10 +150,7 @@ HttpResponse LanSyncServer::on_prefs_sync(const HttpRequest& request) {
         ++stats_.rejected;
         return make_error(503, "Service Unavailable", "prefs sync not configured");
     }
-    const std::int64_t now_ms = prefs_now_ms_ > 0
-        ? prefs_now_ms_
-        : static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-              std::chrono::system_clock::now().time_since_epoch()).count());
+    const std::int64_t now_ms = prefs_now_ms_ > 0 ? prefs_now_ms_ : system_clock_ms();
     const HttpResponse response = prefs_sync_->handle(request, now_ms);
     if (response.status == 200) {
         stats_.prefs_synced = true;
@@ -230,7 +267,64 @@ bool LanSyncServer::write_received_manifest() {
     if (!out) return false;
     const std::string body = root.encode();
     out.write(body.data(), static_cast<std::streamsize>(body.size()));
-    return out.good();
+    out.flush();
+    if (!out.good()) return false;
+    out.close();
+    return finalize_library();
+}
+
+bool LanSyncServer::finalize_library() {
+    if (library_ == nullptr) return true;
+    using aster::base::ByteView;
+    using namespace aster::sync;
+    const std::filesystem::path root{out_dir_};
+    auto manifest_bytes = read_bytes(root / "manifest.json");
+    if (manifest_bytes.empty()) return false;
+
+    format::OpcPackage package;
+    format::OpcPart mf;
+    mf.name = std::string{kBundleManifestName};
+    mf.bytes = std::move(manifest_bytes);
+    if (!package.add_part(std::move(mf))) return false;
+
+    std::error_code ec;
+    const std::filesystem::path chunk_dir = root / "chunks";
+    for (const auto& entry : std::filesystem::directory_iterator(chunk_dir, ec)) {
+        if (ec || !entry.is_regular_file()) continue;
+        const std::string hash = entry.path().filename().string();
+        if (!valid_hash(hash)) continue;
+        auto bytes = read_bytes(entry.path());
+        if (bytes.empty()) return false;
+        format::OpcPart part;
+        part.name = std::string{kBundleChunkPrefix} + hash;
+        part.bytes = std::move(bytes);
+        if (!package.add_part(std::move(part))) return false;
+    }
+    if (ec) return false;
+
+    const auto packed = format::default_opc_container().pack(package);
+    if (!packed) return false;
+    const auto view = read_bundle(ByteView{packed.value().data(), packed.value().size()});
+    if (!view) {
+        std::fprintf(stderr, "lan-serve-tls: reassembled bundle rejected (%s)\n",
+                     view.error().message.c_str());
+        return false;
+    }
+    const std::int64_t now_ms = library_now_ms_ > 0 ? library_now_ms_ : system_clock_ms();
+    auto outcome = library_->apply_bundle(view.value(), doc_name_, now_ms);
+    if (!outcome) {
+        std::fprintf(stderr, "lan-serve-tls: library apply failed (%s)\n",
+                     outcome.error().message.c_str());
+        return false;
+    }
+    ++stats_.library_applied;
+    std::printf("lan-serve-tls: library action=%s file=%s sha256=%.16s conflict=%s\n",
+                library_action_name(outcome.value().action),
+                outcome.value().file_name.c_str(),
+                outcome.value().sha256.c_str(),
+                outcome.value().conflict_name.c_str());
+    std::fflush(stdout);
+    return true;
 }
 
 int LanSyncServer::serve(std::string_view bind_ip, std::uint16_t port,
@@ -278,8 +372,10 @@ int LanSyncServer::serve(std::string_view bind_ip, std::uint16_t port,
         }
     }
     shutdown_stack();
-    std::printf("lan-serve: PASS (%zu requests, %zu chunks, %zu bytes, %zu rejected, %zu registered)\n",
-                stats_.requests, stats_.chunks, stats_.bytes, stats_.rejected, stats_.registered);
+    std::printf("lan-serve: PASS (%zu requests, %zu chunks, %zu bytes, %zu rejected, "
+                "%zu registered, %zu library applied)\n",
+                stats_.requests, stats_.chunks, stats_.bytes, stats_.rejected, stats_.registered,
+                stats_.library_applied);
     if (!stats_.completed && !stats_.prefs_synced) {
         std::fprintf(stderr, "lan-serve: session did not complete\n");
         return 1;
@@ -370,9 +466,9 @@ int LanSyncServer::serve_tls(std::string_view bind_ip, std::uint16_t port,
     }
     shutdown_stack();
     std::printf("lan-serve-tls: PASS (%zu requests, %zu chunks, %zu bytes, %zu rejected, "
-                "%zu tls peers, %zu prefs applied)\n",
+                "%zu tls peers, %zu prefs applied, %zu library applied)\n",
                 stats_.requests, stats_.chunks, stats_.bytes, stats_.rejected, stats_.tls_peers,
-                stats_.prefs_applied);
+                stats_.prefs_applied, stats_.library_applied);
     if (!stats_.completed && !stats_.prefs_synced) {
         std::fprintf(stderr, "lan-serve-tls: session did not complete\n");
         return 1;

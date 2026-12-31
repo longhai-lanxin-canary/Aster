@@ -149,6 +149,19 @@ preference traffic; there is no plaintext preference channel. CI verifies bidire
 `device`-scope isolation (absolute paths and printers stay local), mutual `trust.db` TOFU
 persistence, strict reconnection, rogue-key rejection and revocation.
 
+## Receiver auto-promotion (S5 / ADR-015)
+
+`lan-serve-tls` takes two further optional trailing arguments `[library-root] [doc-name]`. When
+both are supplied, `finalize_library()` runs at the end of every completed CAS session: it rebuilds
+the bundle from `manifest.json` and verified `chunks/<sha256>` files, calls `read_bundle` for
+chunk/part integrity, then `SyncLibrary::apply_bundle` for the `docx-import` fidelity gate and
+version-vector decision (`adopt-remote` / `keep-local` / `conflict-copy` / `no-change`). Concurrent
+divergent edits produce `<stem>.aster-conflict-<UTC>-<device>.<ext>` while the local document stays
+byte-identical; a dominating version is promoted atomically. All of this happens inside `aster-sync`
+over the same mTLS channel — no plaintext fallback, no protocol-vector change.
+`bundle-create` accepts optional `[device-id] [dev:count[,dev2:count]]` so CI can construct
+concurrent and dominating version vectors deterministically.
+
 ## Bluetooth Classic RFCOMM OOB (ADR-014)
 
 `oob_pairing` (CORE) implements the two-phase OOB contract: first exchange real ECDSA identity

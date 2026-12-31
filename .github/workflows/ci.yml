@@ -398,6 +398,56 @@ jobs:
           ./build/tools/astersync/aster-sync library-apply /tmp/aster-lib2 report.docx /tmp/aster-bundle.asterpack 1700000000000
           python3 -c "import json,pathlib,zipfile; s=json.loads(pathlib.Path('/tmp/aster-lib/.aster-sync/state.json').read_text()); assert s['schema']==1 and len(s['entries'])==1 and s['entries'][0]['deleted'] is False; a=zipfile.ZipFile('/tmp/aster-bundle.docx'); b=zipfile.ZipFile('/tmp/aster-lib/report.docx'); assert all(a.read(n)==b.read(n) for n in a.namelist()); print('library sync: adopt / no-change / delete-vs-modify / atomic promotion ok')"
 
+      - name: "接收端自动入库与冲突副本闭环 (S5 / ADR-015 + ADR-017: 零静默覆盖 / 支配版本采纳)"
+        if: runner.os == 'Linux'
+        run: |
+          S=./build/tools/astersync/aster-sync
+          C=./build/tools/asterc/asterc
+          T=/tmp/aster-s5-mtls
+          rm -rf $T && mkdir -p $T/recv1 $T/recv2 $T/libB
+          python3 tools/compatcheck/make_synthetic_sample.py $T/base.docx
+          $C docx-set-text $T/base.docx 0 "Device A concurrent edit" $T/a.docx
+          $C docx-set-text $T/base.docx 0 "Device A dominating edit" $T/a2.docx
+          $S bundle-create $T/base.docx $T/bundle-b.asterpack devB devB:1
+          $S library-apply $T/libB report.docx $T/bundle-b.asterpack 1700000000000
+          $S bundle-create $T/a.docx $T/bundle-a.asterpack devA devA:1
+          $S trust-init $T/a.db "Aster Server" dev-srv $T/ks/a > /dev/null
+          $S trust-init $T/b.db "Aster Client" dev-cli $T/ks/b > /dev/null
+
+          # 并发修改 (devA:1 vs devB:1)：冲突副本，本地基线逐字节不动
+          $S lan-serve-tls $T/ks/a dev-srv "Aster Server" 127.0.0.1 54711 $T/recv1 32 tofu $T/a.db "" $T/libB report.docx > $T/srv1.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" $T/srv1.log && break; sleep 0.1; done
+          $S lan-send-tls $T/ks/b dev-cli "Aster Client" 127.0.0.1:54711 $T/bundle-a.asterpack $T/recv1 0 tofu $T/b.db > $T/cli1.log
+          wait $SERVER || { cat $T/srv1.log; exit 1; }
+          grep -q "library action=conflict-copy" $T/srv1.log
+          python3 -c "
+          import pathlib,zipfile
+          lib=pathlib.Path('$T/libB')
+          same=lambda x,y: zipfile.ZipFile(x).namelist()==zipfile.ZipFile(y).namelist() and all(zipfile.ZipFile(x).read(n)==zipfile.ZipFile(y).read(n) for n in zipfile.ZipFile(x).namelist())
+          assert same('$T/base.docx', lib/'report.docx')
+          c=[p for p in lib.iterdir() if '.aster-conflict-' in p.name]
+          assert len(c)==1 and same('$T/a.docx', c[0])
+          print('mTLS conflict copy: local baseline untouched, remote version preserved byte-identically')
+          "
+
+          # 支配版本 (devA:2,devB:1)：保真门禁后原子采纳，冲突副本保留
+          $S bundle-create $T/a2.docx $T/bundle-a2.asterpack devA devA:2,devB:1
+          $S lan-serve-tls $T/ks/a dev-srv "Aster Server" 127.0.0.1 54712 $T/recv2 32 tofu $T/a.db "" $T/libB report.docx > $T/srv2.log 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 50); do grep -q "listening on" $T/srv2.log && break; sleep 0.1; done
+          $S lan-send-tls $T/ks/b dev-cli "Aster Client" 127.0.0.1:54712 $T/bundle-a2.asterpack $T/recv2 0 tofu $T/b.db > $T/cli2.log
+          wait $SERVER || { cat $T/srv2.log; exit 1; }
+          grep -q "library action=adopt-remote" $T/srv2.log
+          python3 -c "
+          import pathlib,zipfile
+          lib=pathlib.Path('$T/libB')
+          a=zipfile.ZipFile('$T/a2.docx'); b=zipfile.ZipFile(lib/'report.docx')
+          assert a.namelist()==b.namelist() and all(a.read(n)==b.read(n) for n in a.namelist())
+          assert len([p for p in lib.iterdir() if '.aster-conflict-' in p.name])==1
+          print('mTLS dominating version: fidelity-gated atomic promotion, conflict copy retained')
+          "
+
       - name: 偏好同步自检 (HLC 合并 / 墓碑 / 30 天回滚)
         if: runner.os == 'Linux'
         run: |

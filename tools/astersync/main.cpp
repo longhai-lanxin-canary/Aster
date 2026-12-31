@@ -113,9 +113,11 @@ void print_help() {
         "  aster-sync tls-identity <keystore-dir> <device-id> [alias]\n"
         "                                     加载或创建原生 keystore 中的 ECDSA P-256 身份\n"
         "  aster-sync lan-serve-tls <keystore-dir> <device-id> <alias> <bind-ip> <port> <out-dir>\n"
-        "                         [max-requests] [peer-pin|tofu] [trust.db]\n"
+        "                         [max-requests] [peer-pin|tofu] [trust.db] [prefs.db]\n"
+        "                         [library-root] [doc-name]\n"
         "                                     TLS 1.3 双向认证接收端（公钥固定，无明文回退；\n"
-        "                                     提供 trust.db 时持久化 TOFU pin 并执行撤销检查）\n"
+        "                                     trust.db 持久化 TOFU pin 并执行撤销检查；\n"
+        "                                     prefs.db / library-root 挂载偏好与冲突安全入库）\n"
         "  aster-sync lan-send-tls <keystore-dir> <device-id> <alias> <ip:port> <bundle.asterpack>\n"
         "                         <out-dir> [break-after] [peer-pin|tofu] [trust.db]\n"
         "                                     经 mTLS 执行完整同步；提供 trust.db 时持久化 TOFU pin\n"
@@ -132,8 +134,8 @@ void print_help() {
         "                                     SPKI 与 6 位比对码；不传文档 bulk 数据）\n"
         "  aster-sync lan-repack <out-dir> <out.asterpack>\n"
         "                                     接收端由清单 + CAS 块重组并校验 .asterpack\n"
-        "  aster-sync bundle-create <file.docx> <out.asterpack>\n"
-        "                                     生成传输无关的 CAS 同步载荷\n"
+        "  aster-sync bundle-create <file.docx> <out.asterpack> [device-id] [dev:count[,dev2:count]]\n"
+        "                                     生成传输无关的 CAS 同步载荷（默认 local / local:1）\n"
         "  aster-sync bundle-inspect <file.asterpack>\n"
         "                                     校验每个 CAS 块并报告载荷清单\n"
         "  aster-sync bundle-apply <file.asterpack> <out.docx>\n"
@@ -322,9 +324,43 @@ int http_check() {
     return 0;
 }
 
-int bundle_create(const char* src, const char* dst) {
+std::optional<aster::sync::VersionVector> parse_version_vector(std::string_view text) {
+    aster::sync::VersionVector v;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t comma = text.find(',', pos);
+        const std::string_view part = text.substr(
+            pos, comma == std::string_view::npos ? std::string_view::npos : comma - pos);
+        const std::size_t colon = part.find(':');
+        if (colon == std::string_view::npos || colon == 0 || colon + 1 == part.size()) {
+            return std::nullopt;
+        }
+        std::uint64_t counter = 0;
+        for (const char c : part.substr(colon + 1)) {
+            if (c < '0' || c > '9') return std::nullopt;
+            counter = counter * 10u + static_cast<std::uint64_t>(c - '0');
+            if (counter > 1000000000ULL) return std::nullopt;
+        }
+        if (counter == 0 || !v.emplace(std::string{part.substr(0, colon)}, counter).second) {
+            return std::nullopt;
+        }
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+        if (pos == text.size()) return std::nullopt;
+    }
+    return v;
+}
+
+int bundle_create(const char* src, const char* dst,
+                  const char* device_id = "local",
+                  std::string_view version_text = "local:1") {
     using aster::base::ByteBuffer;
     using aster::base::ByteView;
+    const auto version = parse_version_vector(version_text);
+    if (!version || device_id == nullptr || device_id[0] == '\0') {
+        std::fprintf(stderr, "bundle-create: invalid device id or version vector (expected dev:1[,dev2:2])\n");
+        return 2;
+    }
     ByteBuffer doc;
     if (!read_file(src, doc)) {
         std::fprintf(stderr, "cannot read %s\n", src);
@@ -336,7 +372,7 @@ int bundle_create(const char* src, const char* dst) {
         return 1;
     }
     const auto bundle = aster::sync::create_bundle(
-        pkg.value(), aster::sync::VersionVector{{"local", 1}}, "local");
+        pkg.value(), *version, device_id);
     if (!bundle) {
         std::fprintf(stderr, "bundle creation failed: %s\n", bundle.error().message.c_str());
         return 1;
@@ -1225,6 +1261,7 @@ std::optional<aster::sync::TrustDatabase> load_trust_db(const char* path);
 int lan_serve_tls(int argc, char** argv) {
     // lan-serve-tls <keystore> <device-id> <alias> <bind-ip> <port> <out-dir>
     //               [max-requests] [peer-pin|tofu] [trust.db] [prefs.db]
+    //               [library-root] [doc-name]
     if (argc < 8) {
         print_help();
         return 2;
@@ -1279,6 +1316,17 @@ int lan_serve_tls(int argc, char** argv) {
         }
         prefs_sync.emplace(&*prefs_db);
         server.set_prefs_sync(&*prefs_sync);
+    }
+    std::optional<aster::sync::SyncLibrary> library;
+    if (argc >= 14 && argv[12][0] != '\0' && argv[13][0] != '\0') {
+        library.emplace(argv[12]);
+        const auto loaded = library->load();
+        if (!loaded) {
+            std::fprintf(stderr, "lan-serve-tls: library load failed: %s\n",
+                         loaded.error().message.c_str());
+            return 1;
+        }
+        server.set_library(&*library, argv[13]);
     }
     return server.serve_tls(argv[5], static_cast<std::uint16_t>(port), max_requests,
                             backend.get(), policy, db ? &*db : nullptr);
@@ -2145,7 +2193,11 @@ int main(int argc, char** argv) {
         return argc >= 4 ? lan_repack(argv[2], argv[3]) : (print_help(), 2);
     }
     if (cmd == "bundle-create") {
-        return argc >= 4 ? bundle_create(argv[2], argv[3]) : (print_help(), 2);
+        return argc >= 4 ? bundle_create(argv[2], argv[3],
+                                          argc >= 5 ? argv[4] : "local",
+                                          argc >= 6 ? std::string_view{argv[5]}
+                                                    : std::string_view{"local:1"})
+                         : (print_help(), 2);
     }
     if (cmd == "bundle-inspect") {
         return argc >= 3 ? bundle_inspect(argv[2]) : (print_help(), 2);

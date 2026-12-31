@@ -56,5 +56,13 @@ is used (vendored miniz + in-repo SHA-256), and no socket is introduced.
 (adopt / keep-local / conflict-copy / no-change), conflict copies, delete-vs-modify resolution,
 90-day tombstones and a fidelity gate before atomic promotion.
 
-⬜ Pending: actual transport of the payload over LAN mTLS / Bluetooth, network-side chunk resume,
-and 100-document real-corpus validation.
+✅ **mTLS transport, chunk resume and receiver auto-promotion landed**: `aster-sync` carries the
+CAS chunks over the ADR-017 TLS 1.3 mTLS bearer (`lan-serve-tls` / `lan-send-tls`, SPKI pinning via
+`trust.db`), transfers `manifest.json` as an ordinary CAS block, grants only missing chunks on
+idempotent `prepare-sync` resume, and can automatically finalise each completed session into
+`SyncLibrary` (`[library-root] [doc-name]`). The fidelity gate and version-vector decision run before
+any promotion, so concurrent divergent edits yield a conflict copy rather than a silent overwrite.
+Bluetooth carries only the OOB identity/bootstrap channel, never bulk document bytes.
+
+⬜ Pending: Windows Schannel/CNG and macOS Security.framework/Keychain backends, Windows/macOS
+RFCOMM adapters, six-pair hardware matrix, and 100-document real-corpus validation.
